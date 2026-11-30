@@ -4,7 +4,7 @@ import ServiceManagement
 import ApplicationServices
 
 struct SettingsView:View {
-    let controller:AppController; @ObservedObject var store:SettingsStore
+    @ObservedObject var controller:AppController; @ObservedObject var store:SettingsStore
     @AppStorage("beautyPresets") var beautyPresets = Data()
     @State var tab:String; @State var permissionRefresh = false
     init(controller:AppController,initialTab:String) { self.controller = controller; store = controller.settings; _tab = State(initialValue:initialTab) }
@@ -89,9 +89,10 @@ struct SettingsView:View {
                     }
                 case "Permissions":
                     Section("Screen Recording") {
-                        LabeledContent("Status",value:CGPreflightScreenCaptureAccess() ? "Granted" : "Not granted")
+                        LabeledContent("Status",value:controller.screenCaptureAvailable || CGPreflightScreenCaptureAccess() ? "Granted" : "Not granted")
                         Text("Required to capture pixels from other apps. SnapKit captures only on request; it does not record continuously.")
-                        Button("Request Screen Recording Access") {_ = CGRequestScreenCaptureAccess();permissionRefresh.toggle()}
+                        Button("Check / Request Screen Recording Access") {Task {_ = await controller.verifyScreenPermission();permissionRefresh.toggle()}}
+                        if !controller.permissionError.isEmpty {Text(controller.permissionError).font(.caption).textSelection(.enabled)}
                         Button("Open Screen Recording Settings") {openPrivacy("Privacy_ScreenCapture")}
                     }
                     Section("Accessibility (optional)") {

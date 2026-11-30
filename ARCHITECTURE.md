@@ -27,7 +27,7 @@ No timers poll the display or clipboard while idle. Preview dismissal uses a tem
 
 ## Trust and failure handling
 
-Screen Recording is checked before capture; missing permission opens explanations without repeatedly prompting. Requests occur only from the explicit permissions button. Accessibility denial preserves manual/window geometry fallback. No private API or Automation permission is used. Direct-to-app uses adapters selected by known bundle identifiers and safely falls back to clipboard/open; attachment is not asserted.
+Screen Recording is checked before capture; missing permission opens explanations without repeatedly prompting. The explicit permissions button verifies access using ScreenCaptureKit shareable content and exposes system errors; a successful backend check is accepted even if legacy preflight disagrees. Requests occur only from this explicit action. Accessibility denial preserves manual/window geometry fallback. No private API or Automation permission is used. Direct-to-app uses adapters selected by known bundle identifiers and safely falls back to clipboard/open; attachment is not asserted.
 
 History cleanup checks the exact owned parent directory and deletes only entries enumerated by the history service. Saved outputs are separate. Image export is flattened and originals stay untouched. Repository ignore rules exclude builds and fixtures. The runtime diagnostic flag writes only booleans, shortcut conflict names, and readiness timing, never screen or clipboard content.
 

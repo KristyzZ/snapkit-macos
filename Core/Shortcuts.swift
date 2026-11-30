@@ -1,13 +1,16 @@
 import AppKit
 import Carbon
+import OSLog
 
 @MainActor final class ShortcutManager {
     private var refs: [EventHotKeyRef] = []; private var handler: EventHandlerRef?
+    private(set) var installStatus:OSStatus = noErr
     var actions: [UInt32: () -> Void] = [:]; var conflicts: [String] = []
     init() {
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+        installStatus = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
             guard let event, let context else { return OSStatus(eventNotHandledErr) }
             var id = EventHotKeyID(); GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            Logger(subsystem:Brand.identifier,category:"Shortcuts").debug("Received native hotkey event: \(id.id,privacy:.public)")
             let manager = Unmanaged<ShortcutManager>.fromOpaque(context).takeUnretainedValue()
             MainActor.assumeIsolated { manager.actions[id.id]?() }; return noErr
         }, 1, [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))], Unmanaged.passUnretained(self).toOpaque(), &handler)

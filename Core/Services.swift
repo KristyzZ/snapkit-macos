@@ -32,7 +32,6 @@ enum Coordinates {
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
     func capture(_ rect: CGRect) async throws -> CGImage {
-        guard CGPreflightScreenCaptureAccess() else { throw SnapError(message: "Screen Recording permission is needed. Open Settings → Permissions to grant access, then restart SnapKit if macOS requests it.") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.max(by: { $0.frame.intersection(rect).area < $1.frame.intersection(rect).area }), display.frame.intersects(rect) else { throw SnapError(message: "The selected display is no longer connected.") }
         guard display.frame.contains(rect) else { throw SnapError(message: "Select an area within one display. Cross-display regions are not supported yet.") }

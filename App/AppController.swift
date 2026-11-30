@@ -3,10 +3,13 @@ import AppKit
 import ApplicationServices
 import ServiceManagement
 import Carbon
+import ScreenCaptureKit
 
 @MainActor final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate, ObservableObject {
     let settings = SettingsStore(); let history = HistoryService(); let capture = CaptureService(); let overlay = SelectionOverlay(); let shortcuts = ShortcutManager()
     var status: NSStatusItem!; var windows: [String:NSWindow] = [:]; var previewPanel: NSPanel?
+    @Published var screenCaptureAvailable = CGPreflightScreenCaptureAccess()
+    @Published var permissionError = ""
     @Published var notice = ""
     var lastImage: CGImage?; var busy = false; var scrollTask: Task<Void,Never>?; var stopScroll = false
     var lastArea: LastArea? { get { UserDefaults.standard.data(forKey:"lastArea").flatMap { try? JSONDecoder().decode(LastArea.self, from:$0) } } set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue),forKey:"lastArea") } }
@@ -51,10 +54,18 @@ import Carbon
         for workflow in settings.value.workflows { if let key = settings.value.shortcuts[workflow.id.uuidString] { bindings.append((workflow.name,key,settings.value.shortcutModifiers[workflow.id.uuidString] ?? ShortcutManager.defaultModifiers,{ [weak self] in self?.run(workflow.capture,workflow:workflow) })) } }
         shortcuts.register(bindings)
     }
+    func verifyScreenPermission() async -> Bool {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
+            screenCaptureAvailable = !content.displays.isEmpty
+            permissionError = screenCaptureAvailable ? "ScreenCaptureKit access verified." : "No shareable displays were returned."
+        } catch {screenCaptureAvailable = false;permissionError = error.localizedDescription}
+        return screenCaptureAvailable
+    }
     func run(_ kind:CaptureKind,workflow:Workflow? = nil) {
         guard !busy else { return }
         if let error = workflow?.validation { alert(error); return }
-        guard CGPreflightScreenCaptureAccess() else { showSettings(tab:"Permissions"); return }
+        guard screenCaptureAvailable || CGPreflightScreenCaptureAccess() else { showSettings(tab:"Permissions"); return }
         notice = ""; busy = true; previewPanel?.orderOut(nil)
         let sourceApp = NSWorkspace.shared.frontmostApplication
         let source = sourceApp?.localizedName ?? "Screenshot"
