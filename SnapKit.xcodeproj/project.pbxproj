@@ -1,15 +1,16 @@
 // !$*UTF8*$!
 { archiveVersion = 1; classes = {}; objectVersion = 77; objects = {
 A00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2700;}; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = A00000000000000000000003; productRefGroup = A00000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000005);};
-A00000000000000000000003 = {isa = PBXGroup; children = (B00000000000000000000001,B00000000000000000000002,B00000000000000000000003,B00000000000000000000004,A00000000000000000000004); sourceTree = "<group>";};
+A00000000000000000000003 = {isa = PBXGroup; children = (B00000000000000000000001,B00000000000000000000002,B00000000000000000000003,B00000000000000000000004,B00000000000000000000006,A00000000000000000000004); sourceTree = "<group>";};
 B00000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; exceptions = (B00000000000000000000005);};
 B00000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = Models; sourceTree = "<group>";};
 B00000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = Core; sourceTree = "<group>";};
 B00000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; path = Features; sourceTree = "<group>";};
+B00000000000000000000006 = {isa = PBXFileSystemSynchronizedRootGroup; path = Resources; sourceTree = "<group>";};
 B00000000000000000000005 = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist); target = A00000000000000000000005;};
 A00000000000000000000004 = {isa = PBXGroup; children = (A00000000000000000000006); name = Products; sourceTree = "<group>";};
 A00000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SnapKit.app; sourceTree = BUILT_PRODUCTS_DIR;};
-A00000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000007; buildPhases = (A00000000000000000000008,A00000000000000000000009,A0000000000000000000000A); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (B00000000000000000000001,B00000000000000000000002,B00000000000000000000003,B00000000000000000000004); name = SnapKit; productName = SnapKit; productReference = A00000000000000000000006; productType = "com.apple.product-type.application";};
+A00000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000007; buildPhases = (A00000000000000000000008,A00000000000000000000009,A0000000000000000000000A); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (B00000000000000000000001,B00000000000000000000002,B00000000000000000000003,B00000000000000000000004,B00000000000000000000006); name = SnapKit; productName = SnapKit; productReference = A00000000000000000000006; productType = "com.apple.product-type.application";};
 A00000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
 A00000000000000000000009 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
 A0000000000000000000000A = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};

@@ -169,12 +169,29 @@ enum Coordinates {
 }
 extension CGRect { var area: CGFloat { isNull ? 0 : width * height } }
 enum SmartCrop {
+  /// Candidates under a Quartz point, innermost first. The selection overlay covers the screen, so
+  /// Accessibility is asked about the window's own application rather than the system-wide element.
   static func candidates(at point: CGPoint, windowsOnly: Bool = false) -> [CGRect] {
+    let windows =
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    var target: (pid: pid_t, frame: CGRect)?
+    for window in windows {
+      guard let pid = window[kCGWindowOwnerPID as String] as? Int, pid != Int(getpid()),
+        window[kCGWindowLayer as String] as? Int == 0,
+        let dict = window[kCGWindowBounds as String] as? [String: Any],
+        let rect = CGRect(dictionaryRepresentation: dict as CFDictionary), rect.contains(point)
+      else { continue }
+      target = (pid_t(pid), rect)
+      break
+    }
+    guard let target else { return [] }
     var results: [CGRect] = []
     if !windowsOnly && AXIsProcessTrusted() {
+      let app = AXUIElementCreateApplication(target.pid)
+      AXUIElementSetMessagingTimeout(app, 0.2)
       var element: AXUIElement?
-      if AXUIElementCopyElementAtPosition(
-        AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success
+      if AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success
       {
         var current = element
         for _ in 0..<14 {
@@ -190,8 +207,10 @@ enum SmartCrop {
             var size = CGSize.zero
             AXValueGetValue(p as! AXValue, .cgPoint, &origin)
             AXValueGetValue(s as! AXValue, .cgSize, &size)
-            let rect = CGRect(origin: origin, size: size)
-            if rect.width > 8 && rect.height > 8 && !results.contains(rect) { results.append(rect) }
+            let rect = CGRect(origin: origin, size: size).intersection(target.frame)
+            if rect.width > 24 && rect.height > 16 && !results.contains(rect) {
+              results.append(rect)
+            }
           }
           var parent: CFTypeRef?
           AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parent)
@@ -199,18 +218,7 @@ enum SmartCrop {
         }
       }
     }
-    let windows =
-      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-      as? [[String: Any]] ?? []
-    for window in windows {
-      guard window[kCGWindowOwnerPID as String] as? Int != Int(getpid()),
-        window[kCGWindowLayer as String] as? Int == 0,
-        let dict = window[kCGWindowBounds as String] as? [String: Any],
-        let rect = CGRect(dictionaryRepresentation: dict as CFDictionary), rect.contains(point)
-      else { continue }
-      if !results.contains(rect) { results.append(rect) }
-      break
-    }
+    if !results.contains(target.frame) { results.append(target.frame) }
     return results
   }
 }

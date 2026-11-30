@@ -2,6 +2,15 @@
 
 This is a development milestone, not full V1 acceptance. Results below come from this machine; unobserved behavior is not inferred from compilation.
 
+## 0.2.0 redesign and scrolling rebuild — 2026-11-30
+
+- `./Scripts/test.sh` passes 71 checks, now built with optimisation. New coverage: sticky header/footer/sidebar stitching compared pixel for pixel, refusal of non-overlapping frames, selection geometry, synthetic mouse and key events against the real selection view, and preference migration.
+- Universal Release build succeeded with no source warnings and passed strict signature verification.
+- `--verify-live-scroll` on a SnapKit-owned synthetic scroll view with a fixed header: automatic capture finished in about 10 s with the expected 6280 px height; the image showed the header once and rows 1–70 in order.
+- README pictures were rendered from SnapKit-owned windows with synthetic content and inspected.
+- Not verified this round: scrolling in third-party apps (browsers, Preview), follow-along scrolling by hand, physical mouse use of the new overlay, Smart Capture element detection in other apps, multiple displays, Dark Mode appearance of the windows, global shortcuts.
+- The measurements and live results below describe 0.1.0 and have not been repeated.
+
 ## Environment
 
 - macOS 26.6.2, build 25G83; Apple Silicon arm64 host.

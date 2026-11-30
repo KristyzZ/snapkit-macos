@@ -102,7 +102,10 @@ import AppKit
     let wideB = wideSource.cropping(to: CGRect(x: 0, y: 430, width: 900, height: 220))!
     check(
       Stitcher.overlap(wideA, wideB) == 90, "wide short selections retain enough matching detail")
-    let stitched = try Stitcher.append(a, b, overlap: 200)
+    var pair = ScrollComposer(first: a)
+    let outcome = pair.add(b)
+    check(outcome == .appended(300), "composer appends the scrolled rows")
+    let stitched = try pair.image()
     check(
       stitched.width == 192 && stitched.height == 800,
       "stitched dimensions remove duplicated overlap")
@@ -215,6 +218,138 @@ import AppKit
         Stitcher.overlap(textA, textB) == 1100 - offset,
         "repeated text matches exact displacement of \(offset) pixels")
     }
+    // A page with a sticky header and footer must stitch back to exactly the original pixels.
+    let page = textFixture.cropping(to: CGRect(x: 0, y: 0, width: 900, height: 4000))!
+    func screen(_ offset: Int) throws -> CGImage {
+      let frame = try ImageProcessor.context(width: 900, height: 800)
+      frame.interpolationQuality = .none
+      frame.draw(
+        page.cropping(to: CGRect(x: 0, y: offset, width: 900, height: 660))!,
+        in: CGRect(x: 0, y: 60, width: 900, height: 660))
+      frame.setFillColor(NSColor.darkGray.cgColor)
+      frame.fill(CGRect(x: 0, y: 720, width: 900, height: 80))
+      frame.fill(CGRect(x: 0, y: 0, width: 900, height: 60))
+      frame.setFillColor(NSColor.orange.cgColor)
+      frame.fill(CGRect(x: 40, y: 745, width: 300, height: 30))
+      frame.fill(CGRect(x: 500, y: 15, width: 200, height: 30))
+      return frame.makeImage()!
+    }
+    var composer = ScrollComposer(first: try screen(0))
+    var offset = 0
+    for step in [250, 310, 40, 333, 12, 401] {
+      offset += step
+      let advanced = composer.add(try screen(offset))
+      check(
+        advanced == .appended(step),
+        "sticky page advances exactly \(step) pixels")
+    }
+    let still = composer.add(try screen(offset))
+    check(still == .unchanged, "unmoved frame is not appended")
+    check(composer.height == 800 + offset, "sticky bars appear only once")
+    let joined = try composer.image()
+    let wanted = try ImageProcessor.context(width: 900, height: 800 + offset)
+    wanted.interpolationQuality = .none
+    let first = try screen(0)
+    let final = try screen(offset)
+    wanted.draw(
+      first.cropping(to: CGRect(x: 0, y: 0, width: 900, height: 80))!,
+      in: CGRect(x: 0, y: 720 + offset, width: 900, height: 80))
+    wanted.draw(
+      page.cropping(to: CGRect(x: 0, y: 0, width: 900, height: 660 + offset))!,
+      in: CGRect(x: 0, y: 60, width: 900, height: 660 + offset))
+    wanted.draw(
+      final.cropping(to: CGRect(x: 0, y: 740, width: 900, height: 60))!,
+      in: CGRect(x: 0, y: 0, width: 900, height: 60))
+    let joinedPixels = try pixels(joined)
+    let wantedPixels = try pixels(wanted.makeImage()!)
+    check(joinedPixels == wantedPixels, "sticky page stitches back to the original pixels")
+    let preview = try composer.image(scaledToWidth: 300)
+    check(preview.width == 300, "scroll preview scales to requested width")
+    let jumped = composer.add(try screen(2800))
+    check(
+      jumped == .unreliable && composer.height == 800 + offset,
+      "a jump without overlap is refused and keeps captured content")
+    // A fixed sidebar inside the selection must not confuse alignment.
+    func sidebar(_ offset: Int) throws -> CGImage {
+      let frame = try ImageProcessor.context(width: 900, height: 800)
+      frame.draw(
+        page.cropping(to: CGRect(x: 0, y: offset, width: 900, height: 800))!,
+        in: CGRect(x: 0, y: 0, width: 900, height: 800))
+      frame.setFillColor(NSColor.white.cgColor)
+      frame.fill(CGRect(x: 0, y: 0, width: 260, height: 800))
+      frame.setFillColor(NSColor.black.cgColor)
+      for row in 0..<9 { frame.fill(CGRect(x: 20, y: 40 + row * 80, width: 120 + row * 9, height: 14)) }
+      return frame.makeImage()!
+    }
+    let sidebarOverlap = Stitcher.overlap(try sidebar(100), try sidebar(437))
+    check(
+      sidebarOverlap == 800 - 337,
+      "static sidebar does not affect alignment")
+    let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
+    let box = CGRect(x: 100, y: 100, width: 200, height: 100)
+    check(
+      SelectionGeometry.handle(at: CGPoint(x: 102, y: 198), in: box) == .topLeft
+        && SelectionGeometry.handle(at: CGPoint(x: 200, y: 100), in: box) == .bottom
+        && SelectionGeometry.handle(at: CGPoint(x: 200, y: 150), in: box) == nil,
+      "selection handles hit test")
+    check(
+      SelectionGeometry.move(box, by: CGSize(width: -500, height: 900), in: bounds)
+        == CGRect(x: 0, y: 500, width: 200, height: 100),
+      "moving a selection keeps its size at screen edges")
+    check(
+      SelectionGeometry.resize(box, handle: .right, to: CGPoint(x: 40, y: 0), in: bounds)
+        == CGRect(x: 40, y: 100, width: 60, height: 100),
+      "dragging past the opposite edge flips the selection")
+    check(
+      SelectionGeometry.rect(
+        from: CGPoint(x: 10, y: 10), to: CGPoint(x: 110, y: 40), square: true, in: bounds)
+        == CGRect(x: 10, y: 10, width: 100, height: 100), "Shift constrains to a square")
+    let old = Data(#"{"save":true,"retention":30,"scrollLimit":12}"#.utf8)
+    let migrated = try JSONDecoder().decode(Preferences.self, from: old)
+    check(
+      migrated.save && migrated.retention == 30 && migrated.scrollFrames == 60
+        && migrated.workflows.count == 4,
+      "older preferences keep stored values and gain new defaults")
+    // Drive the real selection view with synthetic events; no window is shown.
+    var result: CaptureSelection?
+    let view = SelectionView(
+      frame: CGRect(x: 0, y: 0, width: 1000, height: 700), screen: NSScreen.screens[0],
+      kind: .region, allowsModeChange: true, captureOnRelease: false
+    ) { result = $0 }
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
+      NSEvent.mouseEvent(
+        with: type, location: CGPoint(x: x, y: y), modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+    func key(_ code: UInt16) -> NSEvent {
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+        keyCode: code)!
+    }
+    func drag(_ from: CGPoint, _ to: CGPoint) {
+      view.mouseDown(with: mouse(.leftMouseDown, from.x, from.y))
+      view.mouseDragged(with: mouse(.leftMouseDragged, to.x, to.y))
+      view.mouseUp(with: mouse(.leftMouseUp, to.x, to.y))
+    }
+    drag(CGPoint(x: 100, y: 200), CGPoint(x: 400, y: 500))
+    check(
+      view.selection == CGRect(x: 100, y: 200, width: 300, height: 300) && result == nil,
+      "dragging draws an adjustable selection")
+    drag(CGPoint(x: 400, y: 500), CGPoint(x: 500, y: 550))
+    check(
+      view.selection == CGRect(x: 100, y: 200, width: 400, height: 350),
+      "corner handle resizes the selection")
+    drag(CGPoint(x: 250, y: 300), CGPoint(x: 270, y: 280))
+    check(
+      view.selection == CGRect(x: 120, y: 180, width: 400, height: 350),
+      "dragging inside moves the selection")
+    view.keyDown(with: key(124))
+    check(view.selection?.minX == 121, "arrow keys nudge the selection")
+    view.keyDown(with: key(36))
+    check(
+      result?.kind == .region && result?.rect.size == CGSize(width: 400, height: 350),
+      "Return confirms the selection with its mode")
     if CommandLine.arguments.contains("--fixture") {
       try Images.data(fixtureContext.makeImage()!).write(
         to: URL(fileURLWithPath: "build/tests/ScrollFixture.png"), options: .atomic)

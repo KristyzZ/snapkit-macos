@@ -53,7 +53,7 @@ import ScreenCaptureKit
         }
         let stitched = try await controller.scrolling(
           rect: rect, first: first, debugDirectory: reportURL.deletingLastPathComponent(),
-          allowRecovery: false, manualOverride: false, frameLimit: 3, windowOverride: window)
+          manualOverride: false, frameLimit: 3, windowOverride: window)
         report["firstFrameHeight"] = first.height
         report["stitchedHeight"] = stitched.height
         report["width"] = stitched.width

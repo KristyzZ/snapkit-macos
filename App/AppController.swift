@@ -6,8 +6,8 @@ import ServiceManagement
 import SwiftUI
 
 @MainActor final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate, ObservableObject {
-  let settings = SettingsStore()
-  let history = HistoryService()
+  let settings: SettingsStore
+  let history: HistoryService
   let capture = CaptureService()
   let overlay = SelectionOverlay()
   let shortcuts = ShortcutManager()
@@ -21,6 +21,11 @@ import SwiftUI
   var busy = false
   var scrollTask: Task<Void, Never>?
   var stopScroll = false
+  init(settings: SettingsStore? = nil, history: HistoryService? = nil) {
+    self.settings = settings ?? SettingsStore()
+    self.history = history ?? HistoryService()
+    super.init()
+  }
   var lastArea: LastArea? {
     get {
       UserDefaults.standard.data(forKey: "lastArea").flatMap {
@@ -42,10 +47,11 @@ import SwiftUI
   }
   func menuWillOpen(_ menu: NSMenu) { buildMenu(menu) }
   func item(
-    _ title: String, key: String = "", modifiers: UInt32 = ShortcutManager.defaultModifiers,
-    action: @escaping () -> Void
+    _ title: String, symbol: String? = nil, key: String = "",
+    modifiers: UInt32 = ShortcutManager.defaultModifiers, action: @escaping () -> Void
   ) -> NSMenuItem {
     let item = ActionMenuItem(title: title, action: action)
+    item.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
     item.keyEquivalent = key.count == 1 ? key : ""
     if !key.isEmpty {
       item.keyEquivalentModifierMask = []
@@ -56,20 +62,51 @@ import SwiftUI
     }
     return item
   }
+  private func shortcutItem(
+    _ title: String, symbol: String, binding: String, action: @escaping () -> Void
+  ) -> NSMenuItem {
+    item(
+      title, symbol: symbol, key: ShortcutManager.key(settings.value.shortcuts[binding] ?? 999),
+      modifiers: settings.value.shortcutModifiers[binding] ?? ShortcutManager.defaultModifiers,
+      action: action)
+  }
   func buildMenu(_ menu: NSMenu) {
     menu.removeAllItems()
-    menu.addItem(NSMenuItem(title: "Capture destination", action: nil, keyEquivalent: ""))
+    if busy {
+      menu.addItem(
+        item("Finish Scrolling Capture", symbol: "checkmark.circle") { self.stopScroll = true })
+      menu.addItem(.separator())
+    }
+    menu.addItem(.sectionHeader(title: "Capture"))
+    for kind in CaptureKind.allCases {
+      menu.addItem(
+        shortcutItem(kind.rawValue, symbol: kind.symbol, binding: kind.rawValue) { self.run(kind) })
+    }
+    let workflows = NSMenu()
+    let workflowParent = NSMenuItem(title: "Workflows", action: nil, keyEquivalent: "")
+    workflowParent.image = NSImage(systemSymbolName: "bolt", accessibilityDescription: nil)
+    workflowParent.submenu = workflows
+    for workflow in settings.value.workflows {
+      workflows.addItem(
+        item(workflow.name, symbol: workflow.capture.symbol) {
+          self.run(workflow.capture, workflow: workflow)
+        })
+    }
+    menu.addItem(workflowParent)
+    menu.addItem(.sectionHeader(title: "After Capture"))
     for save in [false, true] {
-      let row = item(save ? "Clipboard + Save" : "Clipboard Only") {
-        self.settings.value.save = save
-      }
+      let row = item(
+        save ? "Copy and Save" : "Copy to Clipboard",
+        symbol: save ? "square.and.arrow.down" : "doc.on.clipboard"
+      ) { self.settings.value.save = save }
       row.state = settings.value.save == save ? .on : .off
       menu.addItem(row)
     }
     let folders = NSMenu()
     let parent = NSMenuItem(
-      title: "Save to: \(URL(fileURLWithPath:settings.value.folder).lastPathComponent)",
+      title: "Save to \(URL(fileURLWithPath:settings.value.folder).lastPathComponent)",
       action: nil, keyEquivalent: "")
+    parent.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
     parent.submenu = folders
     menu.addItem(parent)
     let home = FileManager.default.homeDirectoryForCurrentUser
@@ -78,52 +115,26 @@ import SwiftUI
         ["Desktop", "Downloads", "Pictures"].map { home.appendingPathComponent($0).path }
           + settings.value.recent)
     ).sorted() {
-      let row = item(path.replacingOccurrences(of: home.path, with: "~")) {
+      let row = item((path as NSString).abbreviatingWithTildeInPath) {
         self.settings.folder(URL(fileURLWithPath: path))
         self.settings.value.save = true
       }
       row.state = path == settings.value.folder ? .on : .off
       folders.addItem(row)
     }
+    folders.addItem(.separator())
     folders.addItem(item("Choose Folder…") { self.chooseFolder() })
     menu.addItem(.separator())
-    for kind in CaptureKind.allCases {
-      menu.addItem(
-        item(
-          kind.rawValue, key: ShortcutManager.key(settings.value.shortcuts[kind.rawValue] ?? 999),
-          modifiers: settings.value.shortcutModifiers[kind.rawValue]
-            ?? ShortcutManager.defaultModifiers
-        ) { self.run(kind) })
-    }
-    if busy { menu.addItem(item("Stop Scrolling Capture") { self.stopScroll = true }) }
-    let workflows = NSMenu()
-    let workflowParent = NSMenuItem(title: "Workflows", action: nil, keyEquivalent: "")
-    workflowParent.submenu = workflows
-    for workflow in settings.value.workflows {
-      workflows.addItem(item(workflow.name) { self.run(workflow.capture, workflow: workflow) })
-    }
-    menu.addItem(workflowParent)
-    menu.addItem(.separator())
     menu.addItem(
-      item(
-        "Capture History", key: ShortcutManager.key(settings.value.shortcuts["History"] ?? 999),
-        modifiers: settings.value.shortcutModifiers["History"] ?? ShortcutManager.defaultModifiers
-      ) { self.showHistory() })
+      shortcutItem("Capture History", symbol: "clock", binding: "History") { self.showHistory() })
     menu.addItem(
-      item(
-        "Edit Last Screenshot", key: ShortcutManager.key(settings.value.shortcuts["Editor"] ?? 999),
-        modifiers: settings.value.shortcutModifiers["Editor"] ?? ShortcutManager.defaultModifiers
-      ) { if let image = self.lastImage ?? self.history.items.first?.image { self.edit(image) } })
-    menu.addItem(item("Open Image in Editor…") { self.openImage() })
-    menu.addItem(item("Settings…") { self.showSettings() })
+      shortcutItem("Edit Last Screenshot", symbol: "pencil.tip", binding: "Editor") {
+        if let image = self.lastImage ?? self.history.items.first?.image { self.edit(image) }
+      })
+    menu.addItem(item("Open Image in Editor…", symbol: "photo") { self.openImage() })
     menu.addItem(.separator())
-    menu.addItem(item("Quit \(Brand.name)") { NSApp.terminate(nil) })
-  }
-  func keyLabel(_ code: UInt32?) -> String {
-    [
-      UInt32(18): "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6", 26: "7", 28: "8", 25: "9",
-      29: "0",
-    ][code ?? 999] ?? ""
+    menu.addItem(item("Settings…", symbol: "gearshape") { self.showSettings() })
+    menu.addItem(item("Quit \(Brand.name)", symbol: "power") { NSApp.terminate(nil) })
   }
   func registerShortcuts() {
     var bindings: [(String, UInt32, UInt32, () -> Void)] = []
@@ -186,7 +197,11 @@ import SwiftUI
     return screenCaptureAvailable
   }
   func run(_ kind: CaptureKind, workflow: Workflow? = nil) {
-    guard !busy else { return }
+    if busy {
+      // Pressing the scrolling shortcut again finishes the capture in progress.
+      if kind == .scrolling { stopScroll = true }
+      return
+    }
     if let error = workflow?.validation {
       alert(error)
       return
@@ -212,6 +227,7 @@ import SwiftUI
       defer { busy = false }
       do {
         try await Task.sleep(for: .milliseconds(180))
+        var kind = kind
         let rect: CGRect?
         if kind == .repeatArea {
           guard let last = lastArea,
@@ -230,7 +246,11 @@ import SwiftUI
             .main!
           rect = Coordinates.quartz(screen.frame)
         } else {
-          rect = await overlay.select(kind: kind)
+          let selection = await overlay.select(
+            kind: kind, allowsModeChange: workflow == nil,
+            captureOnRelease: settings.value.captureOnRelease)
+          rect = selection?.rect
+          if let selection { kind = selection.kind }
         }
         guard let rect else { return }
         try await Task.sleep(for: .milliseconds(100))
@@ -288,14 +308,15 @@ import SwiftUI
   }
   func saveAs(_ image: CGImage) {
     let panel = NSSavePanel()
-    panel.allowedContentTypes = [.png]
-    panel.nameFieldStringValue = "Screenshot.png"
+    panel.allowedContentTypes = [.png, .jpeg]
+    panel.nameFieldStringValue = "Screenshot.\(settings.value.format)"
     NSApp.activate(ignoringOtherApps: true)
     if panel.runModal() == .OK, let url = panel.url {
       Task {
         do {
           try await Task.detached(priority: .utility) {
-            try Images.data(image).write(to: url, options: .atomic)
+            let format = ["jpg", "jpeg"].contains(url.pathExtension.lowercased()) ? "jpg" : "png"
+            try Images.data(image, format: format).write(to: url, options: .atomic)
           }.value
         } catch { alert(error.localizedDescription) }
       }
