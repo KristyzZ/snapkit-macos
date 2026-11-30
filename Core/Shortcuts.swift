@@ -14,9 +14,11 @@ import OSLog
       { _, event, context in
         guard let event, let context else { return OSStatus(eventNotHandledErr) }
         var id = EventHotKeyID()
-        GetEventParameter(
-          event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
-          MemoryLayout<EventHotKeyID>.size, nil, &id)
+        guard
+          GetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+            MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr, id.signature == 0x534E_4150
+        else { return OSStatus(eventNotHandledErr) }
         Logger(subsystem: Brand.identifier, category: "Shortcuts").debug(
           "Received native hotkey event: \(id.id,privacy:.public)")
         let manager = Unmanaged<ShortcutManager>.fromOpaque(context).takeUnretainedValue()

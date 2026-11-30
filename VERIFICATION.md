@@ -16,8 +16,8 @@ This is a development milestone, not full V1 acceptance. Results below come from
 - Universal Release Xcode build succeeded; `lipo -archs` reports `x86_64 arm64`.
 - Release code signing and strict signature verification succeeded using an existing local Apple Development identity. No signing credentials are stored in the repository.
 - Final universal Release rebuild and strict signature verification succeeded after the ownership guards and native-pixel overlap refinement. There are no source compiler warnings. Xcode emits an informational App Intents metadata warning because the app has no AppIntents dependency.
-- `./Scripts/test.sh` passes 34 deterministic checks.
-- `./Scripts/test.sh --verify-ui-export` passes 37 checks, including the actual native editor's exported fixture. The optional flag requires `build/tests/UIRedactionTest.png`, produced by the manual/UI export test below. Test artifacts are ignored and are not in Git.
+- `./Scripts/test.sh` passes 48 deterministic checks.
+- `./Scripts/test.sh --verify-ui-export` passes 51 checks, including the actual native editor's exported fixture. The optional flag requires `build/tests/UIRedactionTest.png`, produced by the manual/UI export test below. Test artifacts are ignored and are not in Git.
 
 Coverage: filename substitution/sanitization, hidden/empty names, Unicode byte and length bounds, collision suffixes, preference persistence/defaults, coordinate round-trip with negative origins, incompatible workflow validation and processing-before-transfer order, overlap search, output pixel ordering, repeated-pattern rejection, end detection, solid redaction pixel replacement and PNG round-trip, crop/resize geometry, presentation dimensions, history retention/deletion boundary checks, local Vision OCR, large-image output and allocation safety limit.
 
@@ -53,7 +53,7 @@ After explicit user approval, only SnapKit's stale ScreenCapture/Accessibility d
 
 A constrained developer check found only the exact synthetic `ScrollFixture.png` window in Preview by bundle identifier/title/window ID, captured it using ScreenCaptureKit, wrote and decoded a valid 1416 × 1628 PNG, verified a readable image pasteboard object, and added it to owned history. Result: passed, one capture took 88.8ms. Native history UI displayed the capture and its synthetic source metadata. The normal Repeat Last Area menu action added a second history item. The actual region overlay opened and Escape returned to History without adding a capture.
 
-The first automatic scrolling test moved the document but rejected overlap. Synthetic-only diagnostic frames revealed a macOS direct-screen-access consent dialog covering the document, so no continuous image was accepted. The computer-use tool explicitly disallows access to the protected UserNotificationCenter app; manual user consent is pending. The test is bounded to three frames and can be rerun after that dialog is approved. The final build coalesces render work, keeps scrolling controls away from the scroll-event target, and checks history ownership metadata. This is not counted as a successful real-app stitching test.
+Initial display-based scrolling attempts were obstructed by system dialogs and were not accepted. Subsequent visual validation also rejected a taller output containing repeated rows. The final window-bound test passed: three real snapshots of the synthetic Preview document produced a 1320 × 3026 PNG from 1440-pixel-high frames. Visual inspection confirmed rows 9–24 in sequence with no repeated seam rows and no foreign alert. This verifies the native scrolling backend in Preview, not universal application compatibility.
 
 ## Remaining acceptance and permission history
 
@@ -66,7 +66,24 @@ Interactive region confirmation, fullscreen/Smart capture, mixed-DPI/multi-monit
 - One-display-at-a-time region capture; no rectangle spanning two monitors.
 - Region adjustment in the editor uses undo/redraw; no annotation-object selection/move UI. Resize and presentation changes do not participate in operation undo history.
 - No automatic ChatGPT/Discord attachment: intentional clipboard/open fallback leaves final paste and submission to the user. No message was sent during verification.
-- Scrolling conservatively rejects weak/ambiguous matches and does not remove arbitrary sticky headers or support every dynamic app. It is not yet live-app verified.
+- Scrolling pauses on weak/ambiguous matches and preserves the valid prefix. The window-bound backend is verified in Preview with synthetic content; arbitrary sticky headers, other dynamic applications and manual recovery still require application-specific testing.
 - Workflows support selected processing/output steps and saved presentation presets, but do not have configurable redaction commands or a general plugin/node builder.
 - Retention is applied at startup/capture/history opening/explicit cleanup, not a wall-clock background timer. Existing history is retained when new history capture is disabled.
 - Preferences require schema migration before future incompatible versions ship; current decode failure falls back to defaults.
+
+
+## Escape cancellation fix
+
+- Added capture-scoped native Escape registration and a local event monitor; both are removed when capture finishes or cancels. Existing shortcut handlers now filter their own event signature.
+- Selection focus follows the pointer across overlay panels; mouse-move events are explicitly enabled. Standard AppKit cancelOperation also cancels selection.
+- Scrolling checks cancellation before subsequent captures/stitching and immediately hides its progress panel on Escape. Its Cancel button also has the native cancel keyboard shortcut.
+- Real native verification: Escape closed the region overlay and returned to Settings. A real manual scrolling service session waiting for Add Frame exited with CancellationError after Escape; its diagnostic report recorded status passed and cancelled true.
+- Automated checks cover non-Escape keys, single cancellation, repeated Escape and removal of cancellation after a completed session. Physical key routing across other applications and mixed-display focus still needs manual coverage.
+
+## Scrolling matcher fix
+
+- Nine known text displacements (317, 392, 417, 520, 550, 607, 650, 719 and 803 pixels) now produce the exact expected overlap in regression tests. The previous algorithm rejected or incorrectly aligned several of these cases.
+- Wide, short selections use sufficient vertical thumbnail detail, and separated thumbnail candidates are refined before deciding ambiguity.
+- Failed alignment now pauses with Retry Frame and Stop & Keep, preserving captured frames instead of automatically discarding them. Explicit Cancel/Escape still discards the active capture.
+- Window-contained regions use independent-window snapshots cropped to the selected content; foreign alerts and SnapKit windows are excluded. The selected source window is activated/raised before scrolling so control windows do not receive scroll events.
+- An earlier display-based follow-up produced a taller image but visual inspection caught repeated rows; that output is rejected as acceptance evidence. Final window-bound verification passed: 1320 × 3026 pixels, three real Preview frames, visually inspected rows 9–24 in order. Diagnostic permission checks reported both Screen Recording and Accessibility granted. The fixture check now handles hidden filename extensions and background windows and does not modify saved capture preferences.

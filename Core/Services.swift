@@ -64,6 +64,83 @@ enum Coordinates {
     config.height = Int(rect.height * CGFloat(filter.pointPixelScale))
     return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
   }
+  func scrollingWindow(for rect: CGRect) async throws -> SCWindow? {
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      false, onScreenWindowsOnly: true)
+    let windows =
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    for info in windows {
+      guard info[kCGWindowLayer as String] as? Int == 0,
+        info[kCGWindowOwnerPID as String] as? Int != Int(getpid()),
+        let bounds = info[kCGWindowBounds as String] as? [String: Any],
+        let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), frame.contains(rect),
+        let id = info[kCGWindowNumber as String] as? UInt32,
+        let window = content.windows.first(where: { $0.windowID == id })
+      else { continue }
+      return window
+    }
+    return nil
+  }
+
+  func capture(_ rect: CGRect, in window: SCWindow) async throws -> CGImage {
+    guard window.frame.contains(rect) else {
+      throw SnapError(message: "The scrolling region no longer fits inside its window.")
+    }
+    let filter = SCContentFilter(desktopIndependentWindow: window)
+    let scale = CGFloat(filter.pointPixelScale)
+    let config = SCStreamConfiguration()
+    config.showsCursor = false
+    config.ignoreShadowsSingleWindow = true
+    guard window.frame.width * scale * window.frame.height * scale <= 100_000_000 else {
+      throw SnapError(message: "The source window exceeds the 100 megapixel capture limit.")
+    }
+    config.width = Int(window.frame.width * scale)
+    config.height = Int(window.frame.height * scale)
+    let image = try await SCScreenshotManager.captureImage(
+      contentFilter: filter, configuration: config)
+    let crop = CGRect(
+      x: (rect.minX - window.frame.minX) * scale,
+      y: (rect.minY - window.frame.minY) * scale, width: rect.width * scale,
+      height: rect.height * scale
+    ).integral
+    guard let result = image.cropping(to: crop) else {
+      throw SnapError(message: "Cannot crop the selected scrolling content.")
+    }
+    return result
+  }
+
+  func activateScrollingWindow(_ window: SCWindow) {
+    guard let owner = window.owningApplication else { return }
+    NSRunningApplication(processIdentifier: owner.processID)?.activate(options: [])
+    guard AXIsProcessTrusted() else { return }
+    var value: CFTypeRef?
+    let app = AXUIElementCreateApplication(owner.processID)
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+      let windows = value as? [AXUIElement]
+    else { return }
+    for candidate in windows {
+      var position: CFTypeRef?
+      var size: CFTypeRef?
+      AXUIElementCopyAttributeValue(candidate, kAXPositionAttribute as CFString, &position)
+      AXUIElementCopyAttributeValue(candidate, kAXSizeAttribute as CFString, &size)
+      guard let position, let size, CFGetTypeID(position) == AXValueGetTypeID(),
+        CFGetTypeID(size) == AXValueGetTypeID()
+      else { continue }
+      var origin = CGPoint.zero
+      var dimensions = CGSize.zero
+      AXValueGetValue(position as! AXValue, .cgPoint, &origin)
+      AXValueGetValue(size as! AXValue, .cgSize, &dimensions)
+      if abs(origin.x - window.frame.minX) < 3 && abs(origin.y - window.frame.minY) < 3
+        && abs(dimensions.width - window.frame.width) < 3
+        && abs(dimensions.height - window.frame.height) < 3
+      {
+        AXUIElementPerformAction(candidate, kAXRaiseAction as CFString)
+        break
+      }
+    }
+  }
+
   func capture(_ rect: CGRect) async throws -> CGImage {
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)

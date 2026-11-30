@@ -48,9 +48,11 @@ Record custom combinations in Settings → Shortcuts. Include Command, Option, o
 
 ## Smart selection and scrolling
 
+Escape handling is scoped to the active capture and does not depend on the selection view retaining keyboard focus. It also cancels scrolling while another application holds focus; the temporary Escape shortcut is removed when capture ends.
+
 Smart Capture uses Accessibility element bounds and a window geometry fallback. Hover, press Tab for enclosing candidates, Enter or click the selected area to capture. Drag to replace a region or move the existing selection; the bottom-right handle resizes it. Arrow keys nudge; Shift increases the step. Space resumes automatic detection after manual adjustment. Unavailable UI structure falls back to manual selection.
 
-Scrolling Capture selects a region, scrolls downward by approximately half a page, waits for stable frames, and stitches overlapping content. Stop & Keep finishes; Cancel discards. Frame count is configurable (default 12, maximum 30), image height is bounded, and allocation above 100 megapixels is refused. Manual scrolling mode lets you scroll and press Add Frame yourself. Automatic scrolling requires Accessibility. Avoid sticky headers, moving content, video, and repeated patterns. Weak/ambiguous overlaps are rejected and the partial capture is discarded rather than exported as a misleading continuous image. Real-app scrolling acceptance is pending a separate macOS direct-screen-access consent dialog; the first live test scrolled but rejected frames obscured by that dialog.
+Scrolling Capture selects a region, scrolls downward by approximately half a page, waits for stable frames, and stitches overlapping content. Stop & Keep finishes; Cancel discards. Frame count is configurable (default 12, maximum 30), image height is bounded, and allocation above 100 megapixels is refused. Manual scrolling mode lets you scroll and press Add Frame yourself. Automatic scrolling requires Accessibility. Avoid sticky headers, moving content, video, and repeated patterns. Weak or ambiguous overlaps pause capture with the valid frames preserved. Dismiss obstructions or scroll back slightly and choose Retry Frame, or use Stop & Keep to export the captured prefix. Cancel or Escape deliberately discards the active capture. Where the selected region fits inside an application window, scrolling snapshots use that window directly to exclude unrelated alerts. Source windows are raised before scrolling.
 
 ## Editor and presentation
 

@@ -6,10 +6,14 @@ import AppKit
 }
 @MainActor final class SelectionOverlay {
   private var panels: [NSPanel] = []
+  private var cancellation: CaptureCancellation?
   private var continuation: CheckedContinuation<CGRect?, Never>?
   func select(kind: CaptureKind) async -> CGRect? {
     await withCheckedContinuation { continuation in
       self.continuation = continuation
+      let cancellation = CaptureCancellation { [weak self] in self?.finish(nil) }
+      self.cancellation = cancellation
+      cancellation.start()
       NSApp.activate(ignoringOtherApps: true)
       for screen in NSScreen.screens {
         let panel = CapturePanel(
@@ -18,6 +22,7 @@ import AppKit
         panel.level = .screenSaver
         panel.backgroundColor = .clear
         panel.isOpaque = false
+        panel.acceptsMouseMovedEvents = true
         panel.hasShadow = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let view = SelectionView(
@@ -34,10 +39,13 @@ import AppKit
     }
   }
   func finish(_ rect: CGRect?) {
+    guard let continuation else { return }
+    self.continuation = nil
+    cancellation?.stop()
+    cancellation = nil
     panels.forEach { $0.orderOut(nil) }
     panels.removeAll()
-    continuation?.resume(returning: rect)
-    continuation = nil
+    continuation.resume(returning: rect)
   }
 }
 @MainActor final class SelectionView: NSView {
@@ -77,10 +85,17 @@ import AppKit
     selection = candidates.first.map(local)
     needsDisplay = true
   }
+  private func focusSelection() {
+    if window?.isKeyWindow != true { window?.makeKey() }
+    if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+  }
+  override func cancelOperation(_ sender: Any?) { done(nil) }
   override func mouseMoved(with event: NSEvent) {
+    focusSelection()
     if start == nil && !locked { update(at: NSEvent.mouseLocation) }
   }
   override func mouseDown(with event: NSEvent) {
+    focusSelection()
     let point = convert(event.locationInWindow, from: nil)
     start = point
     resizing = selection.map { abs(point.x - $0.maxX) < 14 && abs(point.y - $0.minY) < 14 } ?? false
@@ -115,7 +130,7 @@ import AppKit
   }
   override func keyDown(with event: NSEvent) {
     switch event.keyCode {
-    case 53: done(nil)
+    case 53: cancelOperation(nil)
     case 36, 76: confirm()
     case 48:
       if !candidates.isEmpty {

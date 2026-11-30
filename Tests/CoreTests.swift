@@ -19,6 +19,22 @@ import AppKit
       "SnapKitTests-" + UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
+    var cancellations = 0
+    let cancelCapture = CaptureCancellation { cancellations += 1 }
+    check(
+      !cancelCapture.handle(keyCode: 36) && cancellations == 0,
+      "capture cancellation ignores other keys")
+    check(
+      cancelCapture.handle(keyCode: 53) && cancellations == 1, "Escape invokes capture cancellation"
+    )
+    check(
+      !cancelCapture.handle(keyCode: 53) && cancellations == 1,
+      "repeated Escape completes cancellation only once")
+    let stoppedCapture = CaptureCancellation { cancellations += 1 }
+    stoppedCapture.stop()
+    check(
+      !stoppedCapture.handle(keyCode: 53) && cancellations == 1,
+      "finished captures release Escape handling")
     let name = Naming.name(
       template: "{prefix}{app}_{seq}{suffix}", app: "Safari/Private:Tab", title: "", date: Date(),
       sequence: 4, prefix: "P_", suffix: "_S")
@@ -81,6 +97,11 @@ import AppKit
     check(overlap != nil && abs(overlap! - 200) <= 4, "scroll overlap detects 200px shared content")
     let odd = full.cropping(to: CGRect(x: 0, y: 301, width: 192, height: 500))!
     check(Stitcher.overlap(a, odd) == 199, "scroll overlap refines to exact native pixel offset")
+    let wideSource = try ImageProcessor.render(full, marks: [], width: 900)
+    let wideA = wideSource.cropping(to: CGRect(x: 0, y: 300, width: 900, height: 220))!
+    let wideB = wideSource.cropping(to: CGRect(x: 0, y: 430, width: 900, height: 220))!
+    check(
+      Stitcher.overlap(wideA, wideB) == 90, "wide short selections retain enough matching detail")
     let stitched = try Stitcher.append(a, b, overlap: 200)
     check(
       stitched.width == 192 && stitched.height == 800,
@@ -185,6 +206,15 @@ import AppKit
         ])
     }
     NSGraphicsContext.restoreGraphicsState()
+    let textFixture = fixtureContext.makeImage()!
+    let textA = textFixture.cropping(to: CGRect(x: 150, y: 400, width: 700, height: 1100))!
+    for offset in [317, 392, 417, 520, 550, 607, 650, 719, 803] {
+      let textB = textFixture.cropping(
+        to: CGRect(x: 150, y: 400 + offset, width: 700, height: 1100))!
+      check(
+        Stitcher.overlap(textA, textB) == 1100 - offset,
+        "repeated text matches exact displacement of \(offset) pixels")
+    }
     if CommandLine.arguments.contains("--fixture") {
       try Images.data(fixtureContext.makeImage()!).write(
         to: URL(fileURLWithPath: "build/tests/ScrollFixture.png"), options: .atomic)

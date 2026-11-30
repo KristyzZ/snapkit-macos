@@ -3,23 +3,29 @@ import ScreenCaptureKit
 
 /// Explicit developer check restricted to our synthetic Preview fixture. Never captures arbitrary windows.
 @MainActor enum DevelopmentChecks {
-  static func captureFixture(controller: AppController, reportURL: URL, scroll: Bool = false) async
-  {
+  static func captureFixture(
+    controller: AppController, reportURL: URL, scroll: Bool = false, cancelCheck: Bool = false
+  ) async {
     var report: [String: Any] = [:]
     do {
       let content = try await SCShareableContent.excludingDesktopWindows(
-        false, onScreenWindowsOnly: true)
+        false, onScreenWindowsOnly: false)
+      report["screenRecording"] = CGPreflightScreenCaptureAccess()
+      report["accessibility"] = AXIsProcessTrusted()
+      report["previewWindowCount"] =
+        content.windows.filter { $0.owningApplication?.bundleIdentifier == "com.apple.Preview" }
+        .count
       guard
         let window = content.windows.first(where: {
-          $0.title == "ScrollFixture.png"
+          ($0.title == "ScrollFixture.png" || $0.title == "ScrollFixture")
             && $0.owningApplication?.bundleIdentifier == "com.apple.Preview"
         })
       else {
         throw SnapError(
           message: "Open the generated ScrollFixture.png in Preview before running this check.")
       }
-      if scroll {
-        guard AXIsProcessTrusted() else {
+      if scroll || cancelCheck {
+        guard cancelCheck || AXIsProcessTrusted() else {
           throw SnapError(message: "Accessibility permission required for the live scroll check.")
         }
         let rect = CGRect(
@@ -28,17 +34,26 @@ import ScreenCaptureKit
         NSRunningApplication(processIdentifier: window.owningApplication!.processID)?.activate(
           options: [])
         try await Task.sleep(for: .milliseconds(250))
-        let first = try await controller.capture.capture(rect)
-        let oldLimit = controller.settings.value.scrollLimit
-        let oldManual = controller.settings.value.manualScroll
-        controller.settings.value.scrollLimit = 3
-        controller.settings.value.manualScroll = false
-        defer {
-          controller.settings.value.scrollLimit = oldLimit
-          controller.settings.value.manualScroll = oldManual
+        let first = try await controller.capture.capture(rect, in: window)
+        if cancelCheck {
+          do {
+            _ = try await controller.scrolling(
+              rect: rect, first: first, manualOverride: true, frameLimit: 3, windowOverride: window)
+            throw SnapError(message: "Capture finished without the expected Escape cancellation.")
+          } catch is CancellationError {
+            report["status"] = "passed"
+            report["cancelled"] = true
+            if let data = try? JSONSerialization.data(
+              withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            {
+              try? data.write(to: reportURL, options: .atomic)
+            }
+            return
+          }
         }
         let stitched = try await controller.scrolling(
-          rect: rect, first: first, debugDirectory: reportURL.deletingLastPathComponent())
+          rect: rect, first: first, debugDirectory: reportURL.deletingLastPathComponent(),
+          allowRecovery: false, manualOverride: false, frameLimit: 3, windowOverride: window)
         report["firstFrameHeight"] = first.height
         report["stitchedHeight"] = stitched.height
         report["width"] = stitched.width

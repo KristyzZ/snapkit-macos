@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased fixes
+
+- Fixed capture Escape handling across responder changes and scrolling; release temporary key hooks after each session.
+- Preserve valid scrolling frames on alignment failure and offer Retry Frame / Stop & Keep.
+- Refine multiple overlap candidates and handle wide, short selections.
+- Bind scrolling snapshots and input to the selected source window, excluding unrelated windows from captured frames.
+
 ## 0.1.0 — 2026-11-30 (development)
 
 - Initialized native macOS 15+ menu bar application and private Git repository.
