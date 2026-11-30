@@ -26,6 +26,14 @@ This is a development milestone, not full V1 acceptance. Results below come from
 - The automatic live check passes in about 10 s.
 - Not verified: trackpad or wheel scrolling in third-party apps, the display-stream fallback for selections outside a single window, Escape during a streaming capture.
 
+## Multiple displays and trimming (0.4.0) — 2026-11-30
+
+- `./Scripts/test.sh` passes 138 checks, including text typefaces, restyling with undo and the remembered choice. Rendered samples of all five typefaces were inspected.
+- Before the typefaces were added it passed 133 checks. New coverage: joining displays of different density and position, refusal of areas off every display, repeat-area validity, two selection views sharing one drag, adjustment and select-all using synthetic events, trim range rules, trimmed length and an unchanged original.
+- Signed universal Release build succeeds.
+- `--verify-tools` passes, now including the trim bar on a recording of an owned window (trimmed to 1.5 s, confirmed with Return), full-desktop capture size and an area reaching past a display edge.
+- This Mac had one display connected. Not verified: dragging across two physical displays, captures of two real displays, mixed-density or stacked arrangements, and the countdown placement with two displays. Dragging the trim handles by mouse was not exercised.
+
 ## Capture tools and editable annotations (0.3.0) — 2026-11-30
 
 - `./Scripts/test.sh` passes 117 checks. New coverage: annotation hit testing, moving and resizing, text editing and undo, export while typing, crop alignment, frozen crops and pixel colors, self-timer keys, preference upgrade, history text index and its deletion without following links, recording configuration, and GIF export from a synthetic movie.

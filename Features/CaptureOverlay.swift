@@ -105,9 +105,11 @@ enum SelectionGeometry {
           captureOnRelease: captureOnRelease
         ) { [weak self] result in self?.finish(result) }
         view.becameActive = { [weak self] active in
-          self?.views.filter { $0 !== active }.forEach {
-            $0.deactivate(kind: active.kind, delay: active.delay)
-          }
+          self?.views.filter { $0 !== active }.forEach { $0.deactivate() }
+        }
+        // Every display shows its part of a selection that reaches across them.
+        view.changed = { [weak self] active in
+          self?.views.filter { $0 !== active }.forEach { $0.mirror(active) }
         }
         view.copyColor = { [weak self] hex in
           Images.text(hex)
@@ -160,9 +162,11 @@ enum SelectionGeometry {
 @MainActor final class SelectionToolbarModel: ObservableObject {
   @Published var kind: CaptureKind
   @Published var hasSelection = false
-  @Published var delay = 0
+  @Published var delay = 0 { didSet { delayChanged() } }
+  var delayChanged: () -> Void = {}
   let allowsModeChange: Bool
   @Published var canPickColor = false
+  @Published var canSelectAll = false
   var choose: (CaptureKind) -> Void = { _ in }
   var capture: () -> Void = {}
   var cancel: () -> Void = {}
@@ -247,6 +251,7 @@ struct SelectionToolbar: View {
           Keycap(key: "⇧", label: "Square")
           Keycap(key: "←→", label: "Nudge")
         }
+        if model.canSelectAll { Keycap(key: "A", label: "All screens") }
         Keycap(key: "T", label: "Timer")
         if model.canPickColor { Keycap(key: "C", label: "Copy color") }
         Keycap(key: "esc", label: "Cancel")
@@ -271,7 +276,13 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     case move(CGPoint, CGRect)
     case resize(SelectionGeometry.Handle, CGRect)
   }
-  let screen: NSScreen
+  /// This view's display, and the rectangle around all displays, in AppKit global points.
+  private let screenFrame: CGRect
+  private let desktop: CGRect
+  var changed: (SelectionView) -> Void = { _ in }
+  private var mirroring = false
+  /// Where an edge is being placed from another display, for the magnifier.
+  private var remotePointer: CGPoint?
   private(set) var kind: CaptureKind
   private let captureOnRelease: Bool
   private let done: (CaptureSelection?) -> Void
@@ -304,20 +315,26 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 
   init(
     frame: CGRect, screen: NSScreen, kind: CaptureKind, allowsModeChange: Bool,
-    captureOnRelease: Bool, done: @escaping (CaptureSelection?) -> Void
+    captureOnRelease: Bool, displays: [CGRect]? = nil, ownFrame: CGRect? = nil,
+    done: @escaping (CaptureSelection?) -> Void
   ) {
-    self.screen = screen
+    let displays = displays ?? NSScreen.screens.map(\.frame)
+    // Tests may place the view on a made-up display.
+    screenFrame = ownFrame ?? screen.frame
+    desktop = displays.reduce(screenFrame) { $0.union($1) }
     self.kind = kind
     self.captureOnRelease = captureOnRelease
     self.done = done
     model = SelectionToolbarModel(kind: kind, allowsModeChange: allowsModeChange)
     super.init(frame: frame)
+    updateOptions()
     model.choose = { [weak self] in self?.change(to: $0) }
     model.capture = { [weak self] in self?.confirm() }
     model.cancel = { [weak self] in self?.done(nil) }
     toolbar = FirstMouseHostingView(rootView: SelectionToolbar(model: model))
     toolbar.isHidden = true
     addSubview(toolbar)
+    model.delayChanged = { [weak self] in self?.refresh() }
     addTrackingArea(
       NSTrackingArea(
         rect: bounds,
@@ -336,41 +353,75 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     backdrop?.isHidden = kind == .record
     model.canPickColor = snapshot != nil && kind != .record
   }
+  private func updateOptions() {
+    updateBackdrop()
+    model.canSelectAll = area != bounds
+  }
+  /// Where a selection may reach. Recording and scrolling follow a single display.
+  private var area: CGRect {
+    kind == .record || kind == .scrolling
+      ? bounds : desktop.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
+  }
 
   private func local(_ quartz: CGRect) -> CGRect {
-    Coordinates.quartz(quartz).offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+    Coordinates.quartz(quartz).offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
   }
   private func global(_ local: CGRect) -> CGRect {
-    Coordinates.quartz(local.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY))
+    Coordinates.quartz(local.offsetBy(dx: screenFrame.minX, dy: screenFrame.minY))
   }
   func activate(at global: CGPoint) {
-    guard !frozen else { return }
-    pointer = CGPoint(x: global.x - screen.frame.minX, y: global.y - screen.frame.minY)
+    // A drag that started on another display keeps control until the button is released.
+    guard !frozen, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+    pointer = CGPoint(x: global.x - screenFrame.minX, y: global.y - screenFrame.minY)
     toolbar.isHidden = false
+    remotePointer = nil
     if !locked { detect(at: global) }
     becameActive(self)
     refresh()
   }
-  func deactivate(kind: CaptureKind, delay: Int = 0) {
-    self.kind = kind
-    model.kind = kind
-    model.delay = delay
-    updateBackdrop()
-    locked = false
+  func deactivate() {
+    toolbar.isHidden = true
     drag = nil
     pointer = nil
     candidates = []
-    selection = nil
-    toolbar.isHidden = true
+    needsDisplay = true
+  }
+  /// Shows the part of another display's selection that falls on this one.
+  func mirror(_ source: SelectionView) {
+    mirroring = true
+    defer { mirroring = false }
+    kind = source.kind
+    model.kind = source.kind
+    model.delay = source.delay
+    updateOptions()
+    locked = source.locked
+    switch source.drag {
+    case .create, .resize:
+      remotePointer = source.pointer.map {
+        CGPoint(
+          x: $0.x + source.screenFrame.minX - screenFrame.minX,
+          y: $0.y + source.screenFrame.minY - screenFrame.minY)
+      }
+    default: remotePointer = nil
+    }
+    selection = source.selection.map { local(source.global($0)) }
   }
   private func change(to kind: CaptureKind) {
     self.kind = kind
     model.kind = kind
-    updateBackdrop()
+    updateOptions()
     if detects || !locked {
       locked = false
       candidates = []
       selection = nil
+    } else if let current = selection {
+      let clipped = current.intersection(area)
+      if clipped.isNull || clipped.isEmpty {
+        locked = false
+        selection = nil
+      } else {
+        selection = clipped
+      }
     }
     window?.makeFirstResponder(self)
     refresh()
@@ -381,7 +432,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       at: CGPoint(x: global.x, y: Coordinates.top - global.y),
       windowsOnly: kind == .window || kind == .record,
       in: kind == .record ? nil : frozenWindows
-    ).map { local($0).intersection(bounds) }.filter { !$0.isNull && !$0.isEmpty }
+    ).map { local($0).intersection(area) }.filter { !$0.isNull && !$0.isEmpty }
     // The whole screen is always one Tab away when recording.
     if kind == .record && !found.contains(bounds) { found.append(bounds) }
     if found != candidates {
@@ -395,6 +446,15 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     if model.hasSelection != usable { model.hasSelection = usable }
     layoutToolbar()
     needsDisplay = true
+    if !mirroring && !toolbar.isHidden { changed(self) }
+  }
+  /// Takes over from whichever display was active.
+  private func claim() {
+    if toolbar.isHidden {
+      toolbar.isHidden = false
+      remotePointer = nil
+      becameActive(self)
+    }
   }
   private func layoutToolbar() {
     guard let toolbar else { return }
@@ -442,6 +502,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 
   override func cancelOperation(_ sender: Any?) { done(nil) }
   override func mouseEntered(with event: NSEvent) {
+    guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
     focusSelection()
     activate(at: NSEvent.mouseLocation)
   }
@@ -461,6 +522,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     pointer = point
     // Clicks on the toolbar background must not start or accept a selection.
     if !toolbar.isHidden && toolbar.frame.contains(point) { return }
+    claim()
     if locked, let selection,
       let handle = SelectionGeometry.handle(at: point, in: selection)
     {
@@ -480,7 +542,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       guard hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
       locked = true
       drag = .create(start)
-      selection = SelectionGeometry.rect(from: start, to: point, square: false, in: bounds)
+      selection = SelectionGeometry.rect(from: start, to: point, square: false, in: area)
     case .create(var start):
       if spaceHeld, let anchor = spaceAnchor {
         // Holding Space slides the rectangle being drawn, as in the system screenshot tool.
@@ -490,12 +552,12 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       }
       spaceAnchor = point
       selection = SelectionGeometry.rect(
-        from: start, to: point, square: event.modifierFlags.contains(.shift), in: bounds)
+        from: start, to: point, square: event.modifierFlags.contains(.shift), in: area)
     case .move(let start, let original):
       selection = SelectionGeometry.move(
-        original, by: CGSize(width: point.x - start.x, height: point.y - start.y), in: bounds)
+        original, by: CGSize(width: point.x - start.x, height: point.y - start.y), in: area)
     case .resize(let handle, let original):
-      selection = SelectionGeometry.resize(original, handle: handle, to: point, in: bounds)
+      selection = SelectionGeometry.resize(original, handle: handle, to: point, in: area)
     case nil: break
     }
     needsDisplay = true
@@ -533,7 +595,12 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     switch event.keyCode {
     case 53: cancelOperation(nil)
     case 8:
-      if model.canPickColor, let hex = pointerPixel()?.hex { copyColor(hex) }
+      if model.canPickColor, let hex = pixel(at: pointer)?.hex { copyColor(hex) }
+    case 0:
+      guard area != bounds else { return }
+      claim()
+      locked = true
+      selection = area
     case 17:
       let next = (Preferences.delays.firstIndex(of: delay) ?? 0) + 1
       delay = Preferences.delays[next % Preferences.delays.count]
@@ -561,7 +628,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
         by: CGSize(
           width: event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0,
           height: event.keyCode == 125 ? -step : event.keyCode == 126 ? step : 0),
-        in: bounds)
+        in: area)
     default: break
     }
   }
@@ -636,6 +703,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       if case .create = drag {} else { drawHandles(on: rect) }
     }
     if active { drawBadge(for: rect) }
+    if !active, let remotePointer, bounds.contains(remotePointer) { drawLoupe(at: remotePointer) }
     // Magnify while an edge is being placed.
     if active, let pointer {
       switch drag {
@@ -645,8 +713,8 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     }
   }
   /// The frozen pixel under the pointer, in image coordinates.
-  private func pointerPixel() -> (x: Int, y: Int, hex: String)? {
-    guard let snapshot, let pointer else { return nil }
+  private func pixel(at point: CGPoint?) -> (x: Int, y: Int, hex: String)? {
+    guard let snapshot, let pointer = point, bounds.contains(pointer) else { return nil }
     let x = min(snapshot.image.width - 1, max(0, Int(pointer.x * snapshot.scale)))
     let y = min(
       snapshot.image.height - 1, max(0, Int((bounds.height - pointer.y) * snapshot.scale)))
@@ -655,7 +723,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   private var showsLoupe: Bool { loupeEnabled && snapshot != nil && kind != .record }
   /// A magnified view of the pixels around the pointer, with the centre pixel's colour.
   private func drawLoupe(at point: CGPoint) {
-    guard showsLoupe, !toolbar.frame.contains(point), let snapshot, let pixel = pointerPixel(),
+    guard showsLoupe, !toolbar.frame.contains(point), let snapshot, let pixel = pixel(at: point),
       let context = NSGraphicsContext.current?.cgContext
     else { return }
     let cells = 15

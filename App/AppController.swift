@@ -18,6 +18,7 @@ import SwiftUI
   var recordingPanel: NSPanel?
   var pins: [PinPanel] = []
   var recording: ActiveRecording?
+  var trimmers: [String: TrimModel] = [:]
   var colorSampler: NSColorSampler?
   @Published var screenCaptureAvailable = CGPreflightScreenCaptureAccess()
   @Published var permissionError = ""
@@ -170,6 +171,7 @@ import SwiftUI
         if let image = self.lastImage ?? self.history.items.first?.image { self.edit(image) }
       })
     menu.addItem(item("Open Image in Editor…", symbol: "photo") { self.openImage() })
+    menu.addItem(item("Trim a Video…", symbol: "scissors") { self.openVideo() })
     menu.addItem(
       item("Pin Last Screenshot", symbol: "pin") {
         if let image = self.lastImage ?? self.history.items.first?.image { self.pin(image) }
@@ -241,6 +243,24 @@ import SwiftUI
     }
     return screenCaptureAvailable
   }
+  /// Connected displays with their frames in Quartz global points.
+  var displays: [(id: UInt32, frame: CGRect)] {
+    NSScreen.screens.map {
+      (
+        $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 ?? 0,
+        Coordinates.quartz($0.frame)
+      )
+    }
+  }
+  /// What Fullscreen Capture covers: every display, or only the one under the pointer.
+  func fullscreenArea() -> CGRect {
+    if settings.value.fullscreenAllDisplays {
+      return displays.reduce(CGRect.null) { $0.union($1.frame) }
+    }
+    let screen =
+      NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main!
+    return Coordinates.quartz(screen.frame)
+  }
   func run(_ kind: CaptureKind, workflow: Workflow? = nil) {
     if kind == .record && recording != nil {
       // Pressing the recording shortcut again stops it.
@@ -282,21 +302,13 @@ import SwiftUI
         var frozen: FrozenDesktop?
         let rect: CGRect?
         if kind == .repeatArea {
-          guard let last = lastArea,
-            NSScreen.screens.contains(where: {
-              ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32)
-                == last.display && Coordinates.quartz($0.frame).contains(last.rect)
-            })
-          else {
+          guard let last = lastArea, last.fits(displays) else {
             throw SnapError(
               message: "The previous capture area is unavailable. Select a new region.")
           }
           rect = last.rect
         } else if kind == .fullscreen {
-          let screen =
-            NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen
-            .main!
-          rect = Coordinates.quartz(screen.frame)
+          rect = fullscreenArea()
         } else {
           // Freeze before the overlay takes focus, so open menus are still on screen.
           if settings.value.freezeScreen && kind != .record { frozen = await capture.freeze() }
@@ -330,7 +342,7 @@ import SwiftUI
         // own to keep clean corners, and scrolling needs the live screen.
         let still =
           delay == 0 && kind != .window && kind != .scrolling
-          ? frozen?.screen(containing: rect)?.crop(rect) : nil
+          ? frozen?.crop(rect) : nil
         frozen = nil
         var image: CGImage
         if let still {
@@ -343,9 +355,8 @@ import SwiftUI
         if kind == .scrolling { image = try await scrolling(rect: rect, first: image) }
         lastArea = LastArea(
           rect: rect,
-          display: NSScreen.screens.first(where: { Coordinates.quartz($0.frame).contains(rect) })
-            .flatMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 }
-            ?? CGMainDisplayID())
+          display: displays.first(where: { $0.frame.contains(rect) })?.id ?? CGMainDisplayID(),
+          layout: displays.map(\.frame))
         let steps = try WorkflowEngine.plan(workflow, preferences: settings.value, capture: kind)
         for step in steps {
           switch step {
@@ -438,6 +449,7 @@ import SwiftUI
     guard let closed = notification.object as? NSWindow else { return }
     if let key = windows.first(where: { $0.value === closed })?.key {
       windows.removeValue(forKey: key)
+      trimmers.removeValue(forKey: key)?.player.pause()
     }
   }
   func showSettings(tab: String = "General") {

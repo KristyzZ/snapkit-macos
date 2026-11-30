@@ -9,19 +9,40 @@ enum MarkHandle: Equatable {
   case textSize
 }
 
+/// Typefaces for text annotations. All of them come with macOS.
+enum TextStyle: String, CaseIterable, Identifiable {
+  case rounded = "Rounded"
+  case modern = "Modern"
+  case serif = "Serif"
+  case handwritten = "Handwritten"
+  case mono = "Mono"
+  var id: String { rawValue }
+  func font(_ size: Double, weight: NSFont.Weight = .semibold) -> NSFont {
+    let size = max(Mark.textSizes.lowerBound, size)
+    let system = NSFont.systemFont(ofSize: size, weight: weight)
+    let design: NSFontDescriptor.SystemDesign
+    switch self {
+    case .rounded: design = .rounded
+    case .modern: return system
+    case .serif: design = .serif
+    case .mono: design = .monospaced
+    case .handwritten: return NSFont(name: "Noteworthy-Bold", size: size) ?? system
+    }
+    return system.fontDescriptor.withDesign(design).flatMap { NSFont(descriptor: $0, size: size) }
+      ?? system
+  }
+}
+
 /// Geometry of an annotation in original image pixels (top-left origin).
 extension Mark {
   static let textSizes: ClosedRange<Double> = 8...400
-  static func font(_ size: Double) -> NSFont {
-    NSFont.systemFont(ofSize: max(textSizes.lowerBound, size), weight: .semibold)
-  }
   static func defaultTextSize(imageWidth: Int) -> Double {
     min(120, max(18, (Double(imageWidth) / 36).rounded()))
   }
   static func numberRadius(imageWidth: Int) -> CGFloat { max(18, CGFloat(imageWidth) / 70) }
   static func lineWidth(imageWidth: Int) -> CGFloat { max(3, CGFloat(imageWidth) / 350) }
   var textAttributes: [NSAttributedString.Key: Any] {
-    [.font: Mark.font(strength), .foregroundColor: color.color]
+    [.font: style.font(strength), .foregroundColor: color.color]
   }
   var textBounds: CGRect {
     let size = ((text.isEmpty ? " " : text) as NSString).size(withAttributes: textAttributes)

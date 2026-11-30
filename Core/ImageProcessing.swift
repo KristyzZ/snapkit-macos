@@ -75,6 +75,7 @@ struct Mark: Identifiable, Equatable {
   var strength: Double
   var number: Int
   var color: AnnotationColor = .red
+  var style: TextStyle = .rounded
   var rect: CGRect {
     CGRect(
       x: min(start.x, end.x), y: min(start.y, end.y), width: abs(start.x - end.x),
@@ -189,7 +190,7 @@ enum ImageProcessor {
         ctx.fillEllipse(in: mark.bounds(imageWidth: imageWidth))
         let text = String(mark.number) as NSString
         let attributes: [NSAttributedString.Key: Any] = [
-          .font: NSFont.systemFont(ofSize: radius * 1.1, weight: .bold),
+          .font: TextStyle.rounded.font(Double(radius) * 1.1, weight: .bold),
           .foregroundColor: [.white, .yellow].contains(mark.color) ? NSColor.black : .white,
         ]
         let size = text.size(withAttributes: attributes)

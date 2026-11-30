@@ -28,7 +28,8 @@
 | **Precise selection** | Frozen screen, pixel magnifier, eight resize handles, size readout, nudging with arrow keys |
 | **Smart capture** | Highlights the window or interface element under the pointer |
 | **Scrolling capture** | Scroll as far as you like while a live preview grows, or let it auto-scroll |
-| **Screen recording** | Record an area or the whole screen to MP4, then export a GIF |
+| **Screen recording** | Record an area or the whole screen to MP4, trim it, then export a GIF |
+| **Multiple displays** | Drag a selection across screens, or capture all of them at once |
 | **Editor** | Movable, resizable annotations and editable text, plus crop, blur, pixelate and solid redaction |
 | **Beautify** | Gradient backgrounds, padding, rounded corners, shadows and window frames |
 | **Pin on top** | Keep a screenshot floating above your other windows |
@@ -48,6 +49,14 @@ The screen holds still while you select, so menus, tooltips and video frames can
 <p align="center"><img src="docs/images/magnifier.png" width="520" alt="Magnifier showing pixels next to the crosshair"></p>
 
 Window Capture and anything with a self-timer capture the live screen. **Pick Color** in the menu uses the system color sampler. Freezing can be turned off in **Settings → Capture**.
+
+### Two or more displays
+
+- Drag from one screen onto the next; each shows its part of the selection, and you can adjust it from either side.
+- Press <kbd>A</kbd> while selecting to take every display.
+- **Fullscreen Capture** includes all displays. To capture only the one under the pointer, change it in **Settings → Capture**.
+- Displays are placed as arranged in System Settings. Mixed sharpness is saved at the sharpest display's density, and gaps between differently sized screens are transparent (black in JPEG).
+- Recording and scrolling capture stay on one display.
 
 ### Smart capture
 
@@ -73,6 +82,7 @@ Video, animation and perfectly repeating patterns can still defeat alignment.
 
 Choose **Record** in the capture toolbar or **Record Screen** in the menu. Drag an area, click a window, or press <kbd>Tab</kbd> for the whole screen, then press **Start Recording**. Press **Stop** (or the shortcut again) and the MP4 lands in your save folder, with **Export GIF** one click away.
 
+- **Trim** on the result panel, or **Trim a Video…** in the menu, opens the macOS trim bar. Drag the yellow handles and press Trim. A new file is saved and the original is kept.
 - A window selection records that area of the screen; it does not follow the window if it moves.
 - No audio is recorded.
 - GIF export covers recordings up to 60 seconds, at most 800 pixels on the long side.
@@ -88,6 +98,7 @@ Copy, save, edit, pin, extract text or drag the image straight into another app.
 <img src="docs/images/editor.png" alt="Screenshot editor with a selected text annotation and size preview">
 
 - **Text:** a faded preview under the pointer shows the size before you click. Type directly on the picture; <kbd>Return</kbd> finishes and <kbd>⇧</kbd> <kbd>Return</kbd> adds a line. Click placed text to edit it again.
+- **Typeface:** Rounded by default, with Modern, Serif, Handwritten and Mono, all built into macOS. Your choice is remembered, and selected text can be restyled.
 - **Move and resize:** drag any annotation to move it, or drag its dots to resize. Dragging the dot on text changes the font size.
 - **Change later:** color, size and strength controls apply to the selected annotation. <kbd>⌫</kbd> deletes it, arrow keys nudge it, and undo covers every change.
 - Annotations stay editable while the editor is open. Copies and saved files are flattened.
@@ -163,6 +174,7 @@ While selecting:
 | Arrow keys | Nudge by 1 point, or 10 with <kbd>⇧</kbd> |
 | <kbd>Tab</kbd> | Expand to the enclosing element (Smart) |
 | <kbd>Space</kbd> | Detect again |
+| <kbd>A</kbd> | Select all displays |
 | <kbd>T</kbd> | Cycle the self-timer |
 | <kbd>C</kbd> | Copy the color under the pointer |
 
@@ -200,4 +212,4 @@ More detail: [Architecture](ARCHITECTURE.md) · [Verification](VERIFICATION.md) 
 
 ## Status
 
-Version 0.3.0, in development. Regions are limited to one display at a time. Intel hardware, macOS 15, multiple monitors and third-party apps with unusual scrolling still need testing.
+Version 0.4.0, in development. Recording and scrolling capture are limited to one display at a time. Intel hardware, macOS 15, real multiple-monitor setups and third-party apps with unusual scrolling still need testing.

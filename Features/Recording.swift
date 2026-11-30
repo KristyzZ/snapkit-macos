@@ -76,6 +76,7 @@ struct RecordingBar: View {
 }
 struct RecordingResultView: View {
   @ObservedObject var model: RecordingResultModel
+  let trim: () -> Void
   let close: () -> Void
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -95,7 +96,12 @@ struct RecordingResultView: View {
       .onDrag { NSItemProvider(contentsOf: model.video) ?? NSItemProvider() }
       Text(model.video.lastPathComponent).font(.system(size: 11)).lineLimit(1)
         .truncationMode(.middle).frame(width: 300, alignment: .leading)
-      Text(model.detail).font(.system(size: 11)).foregroundStyle(.secondary)
+      HStack {
+        Text(model.detail).font(.system(size: 11)).foregroundStyle(.secondary)
+        Spacer()
+        Button(action: trim) { Label("Trim", systemImage: "timeline.selection") }
+          .buttonStyle(PillButtonStyle()).disabled(model.exporting)
+      }.frame(width: 300)
       if !model.error.isEmpty {
         Text(model.error).font(.system(size: 11)).foregroundStyle(.orange)
           .frame(width: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -207,11 +213,13 @@ extension AppController {
     recordingPanel?.orderOut(nil)
     let model = RecordingResultModel(video: url)
     let panel = hudPanel(
-      RecordingResultView(model: model) { [weak self] in
-        model.task?.cancel()
-        self?.recordingPanel?.orderOut(nil)
-        self?.recordingPanel = nil
-      })
+      RecordingResultView(
+        model: model, trim: { [weak self] in self?.trim(model.video) },
+        close: { [weak self] in
+          model.task?.cancel()
+          self?.recordingPanel?.orderOut(nil)
+          self?.recordingPanel = nil
+        }))
     panel.isMovableByWindowBackground = true
     if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
       ?? NSScreen.main

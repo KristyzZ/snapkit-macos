@@ -82,6 +82,7 @@ struct Preferences: Codable {
   /// Self-timer in seconds. Zero captures immediately.
   var captureDelay = 0
   var searchableHistory = true
+  var fullscreenAllDisplays = true
   var version = Preferences.currentVersion
   static let currentVersion = 2
   static let delays = [0, 3, 5, 10]
@@ -128,6 +129,7 @@ extension Preferences {
     read(.magnifier, &magnifier)
     read(.captureDelay, &captureDelay)
     read(.searchableHistory, &searchableHistory)
+    read(.fullscreenAllDisplays, &fullscreenAllDisplays)
     // Recording arrived in version 2. Give it its shortcut unless that key is already taken.
     let stored = (try? box.decodeIfPresent(Int.self, forKey: .version)) ?? 1
     if stored < 2, let key = Preferences().shortcuts["Screen Recording"],
@@ -194,4 +196,12 @@ enum Naming {
 struct LastArea: Codable {
   var rect: CGRect
   var display: UInt32
+  /// Display frames at the time of capture, for areas that lie across several of them.
+  var layout: [CGRect]?
+  /// An area within one display needs that display; a wider one needs the same arrangement.
+  func fits(_ screens: [(id: UInt32, frame: CGRect)]) -> Bool {
+    if screens.contains(where: { $0.id == display && $0.frame.contains(rect) }) { return true }
+    guard let layout else { return false }
+    return Set(layout.map(\.debugDescription)) == Set(screens.map(\.frame.debugDescription))
+  }
 }

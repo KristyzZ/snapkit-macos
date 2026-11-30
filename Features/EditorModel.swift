@@ -7,6 +7,10 @@ import AppKit
   @Published var tool: EditTool = .arrow
   @Published var color: AnnotationColor = .red
   @Published var textSize: Double
+  /// The typeface for the next text, remembered between editors.
+  @Published private(set) var textStyle: TextStyle
+  static let textStyleKey = "textStyle"
+  private let defaults: UserDefaults
   @Published var strength = 20.0
   @Published var style = BeautyStyle()
   @Published var resizeWidth: Double
@@ -24,7 +28,10 @@ import AppKit
   private var pending: [Mark]?
   private var generation = 0
 
-  init(image: CGImage) {
+  init(image: CGImage, defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    textStyle =
+      defaults.string(forKey: Self.textStyleKey).flatMap(TextStyle.init) ?? .rounded
     original = image
     self.image = image
     resizeWidth = Double(image.width)
@@ -98,7 +105,10 @@ import AppKit
     // The controls show the selected annotation's own settings.
     guard let mark = selected else { return }
     color = mark.color
-    if mark.tool == .text { textSize = mark.strength }
+    if mark.tool == .text {
+      textSize = mark.strength
+      textStyle = mark.style
+    }
     if mark.tool == .blur || mark.tool == .pixelate { strength = mark.strength }
   }
   func replace(_ mark: Mark) {
@@ -142,6 +152,14 @@ import AppKit
       replace(mark)
     }
   }
+  func setTextStyle(_ value: TextStyle) {
+    textStyle = value
+    defaults.set(value.rawValue, forKey: Self.textStyleKey)
+    if var mark = selected, mark.tool == .text {
+      mark.style = value
+      replace(mark)
+    }
+  }
   func setStrength(_ value: Double) {
     strength = value
     if var mark = selected, mark.tool == .blur || mark.tool == .pixelate {
@@ -155,7 +173,8 @@ import AppKit
   func startText(at point: CGPoint) {
     finishText()
     let mark = Mark(
-      tool: .text, start: point, end: point, text: "", strength: textSize, number: 0, color: color)
+      tool: .text, start: point, end: point, text: "", strength: textSize, number: 0, color: color,
+      style: textStyle)
     begin()
     marks.append(mark)
     selectedID = mark.id
