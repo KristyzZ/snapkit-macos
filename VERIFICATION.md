@@ -43,7 +43,7 @@ Single local observations; no claim of statistically stable or cross-hardware pe
 | App delegate initialization | 33.9 ms | Inside `applicationDidFinishLaunching` until menu/shortcuts/history initialization finished, no window. This is a subset of launch time. |
 | Release idle CPU | 0.0% | One `ps` sample after launch, no capture active. Not a sustained profile. |
 | Release idle resident memory | 71.6 MiB | Same `ps` sample: 73,296 KiB RSS. |
-| 12 MP beautification | 85–106 ms in observed runs | Synthetic 4000 × 3000 image → 4128 × 3128 render, timed using ContinuousClock in the unoptimized native test executable. Excludes capture, PNG encoding and file write. |
+| 12 MP beautification | 85–109 ms in observed runs | Synthetic 4000 × 3000 image → 4128 × 3128 render, timed using ContinuousClock in the unoptimized native test executable. Excludes capture, PNG encoding and file write. |
 | Window capture latency | 88.8 ms | Single ScreenCaptureKit snapshot of the synthetic Preview window; 1416 × 1628 pixels. Excludes PNG encoding/write. |
 | Large-image memory | Safety bound tested, RSS not profiled | Allocations over 100 MP rejected; transient buffers mean this is not a strict process memory cap. |
 
