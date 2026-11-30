@@ -11,14 +11,16 @@ SwiftUI supplies Settings, history, preview, and editor UI. AppKit owns the appl
 - `Core/CaptureCancellation.swift`: temporary capture-scoped Escape hotkey and local key monitor, with an optional trusted global monitor fallback. Explicit cleanup restores ordinary Escape routing when a session ends.
 - `Core/Shortcuts.swift`: Carbon RegisterEventHotKey bindings. No event tap or Accessibility is required for global shortcuts. Native registration reports conflicts; it cannot enumerate all app-local key equivalents.
 - `Core/ImageProcessing.swift`: original-preserving raster edits and high-resolution presentation rendering. Secure redaction replaces pixels before encoding. Core Image blur/pixelation and Core Graphics shapes flatten to CGImage.
-- `Core/Scrolling.swift`: bounded automatic/manual capture, stable-frame sampling, coarse grayscale overlap search, exact native-pixel refinement and ambiguity rejection, and pixel stitching.
-- `Features/`: reusable native UI, selection overlay, editor model, lazy history thumbnails and shortcut recorder.
+- `Core/Scrolling.swift`: alignment on full-height grayscale frames. Static header/footer rows and unchanging columns are excluded; blank rows are not scored; ambiguous offsets are refused unless the expected scroll distance singles one out. `ScrollComposer` accumulates strips and keeps sticky bars once.
+- `Features/ScrollCapture.swift`: automatic and follow-along capture loop, live preview panel and region outline.
+- `Core/DocsRenderer.swift`, `Core/LiveScrollCheck.swift`: developer launch flags that use only SnapKit-owned synthetic windows.
+- `Features/`: reusable native UI (shared styling in `Design.swift`), selection overlay, editor model, lazy history thumbnails and shortcut recorder.
 
 ## Coordinates and capture
 
 Selection uses AppKit global points (bottom-left orientation), converted with the primary display's height into Quartz global points (top-left orientation). Negative monitor origins are preserved. Captures are constrained to one display at a time. ScreenCaptureKit sourceRect is relative to its display in points; output pixels use the filter's pointPixelScale. All SnapKit windows are excluded from display capture. Scrolling identifies the selected containing application window, raises it using public Accessibility actions where authorized, captures that window independently and crops the selected region. This excludes foreign dialogs and prevents SnapKit control windows from receiving the intended scroll input. A display fallback remains for regions without a containing window. Window mode uses an independent window filter when the selected geometry matches a shareable window, with region capture as fallback after manual adjustment.
 
-Smart selection walks accessible parents with a bounded depth; it is deterministic structural detection, not visual object recognition. Borderless CapturePanel explicitly accepts keyboard focus. Manual adjustment locks selection until Space resumes detection.
+Smart selection asks the application under the pointer for its element and walks parents with a bounded depth; it is deterministic structural detection, not visual object recognition. Borderless CapturePanel explicitly accepts keyboard focus. Manual adjustment locks selection until Space resumes detection.
 
 ## Concurrency and resource limits
 

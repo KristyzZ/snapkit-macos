@@ -1,309 +1,318 @@
-import AppKit
-import ApplicationServices
-import ScreenCaptureKit
-import SwiftUI
+import CoreGraphics
 
-enum Stitcher {
-  // Compare reduced grayscale strips; reject ambiguous or weak matches instead of inventing continuity.
-  static func gray(_ image: CGImage, width: Int = 96) -> (bytes: [UInt8], height: Int) {
-    let h = max(1, Int(Double(image.height) * Double(width) / Double(image.width)))
-    var bytes = [UInt8](repeating: 0, count: width * h)
-    bytes.withUnsafeMutableBytes { buffer in
-      if let ctx = CGContext(
-        data: buffer.baseAddress, width: width, height: h, bitsPerComponent: 8, bytesPerRow: width,
+/// Grayscale copy used for alignment. Rows keep native resolution so offsets are exact to the pixel;
+/// columns are reduced to keep the search fast.
+struct GrayFrame {
+  let width: Int
+  let height: Int
+  let bytes: [UInt8]
+  init(_ image: CGImage, maximumWidth: Int = 320) {
+    let w = max(1, min(image.width, maximumWidth))
+    let h = image.height
+    var data = [UInt8](repeating: 0, count: w * h)
+    data.withUnsafeMutableBytes { buffer in
+      if let context = CGContext(
+        data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
       {
-        ctx.interpolationQuality = .low
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: h))
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
       }
     }
-    return (bytes, h)
+    width = w
+    height = h
+    bytes = data
+  }
+}
+
+struct ScrollMatch: Equatable {
+  /// Pixels the content moved upwards between the two frames.
+  let shift: Int
+  /// Rows at the top and bottom that did not change, such as sticky bars.
+  let header: Int
+  let footer: Int
+}
+
+enum ScrollComparison: Equatable {
+  case unchanged
+  case moved(ScrollMatch)
+  case unreliable
+}
+
+enum Stitcher {
+  private static let tolerance = 10
+
+  /// Finds how far the content scrolled. Weak or ambiguous matches are reported as unreliable
+  /// instead of inventing continuity; `expected` only breaks ties between equally good offsets.
+  static func compare(_ a: GrayFrame, _ b: GrayFrame, expected: Int? = nil) -> ScrollComparison {
+    guard a.width == b.width, a.height == b.height, a.height > 24, a.width >= 8 else {
+      return .unreliable
+    }
+    let w = a.width
+    let h = a.height
+    // The right edge holds the scroll bar, which moves independently of the content.
+    let usable = max(8, w - max(1, w / 32))
+    return a.bytes.withUnsafeBufferPointer { first in
+      b.bytes.withUnsafeBufferPointer { second in
+        func rowIsStatic(_ y: Int) -> Bool {
+          var changed = 0
+          for x in 0..<usable
+          where abs(Int(first[y * w + x]) - Int(second[y * w + x])) > tolerance {
+            changed += 1
+          }
+          return changed * 200 <= usable
+        }
+        var header = 0
+        while header < h && rowIsStatic(header) { header += 1 }
+        if header == h { return .unchanged }
+        var footer = 0
+        while footer < h - header && rowIsStatic(h - 1 - footer) { footer += 1 }
+        header = min(header, h / 3)
+        footer = min(footer, h / 3)
+        let body = header..<(h - footer)
+
+        // Ignore columns that never change, such as fixed sidebars and blank margins.
+        var columns: [Int] = []
+        for x in 0..<usable {
+          var y = body.lowerBound
+          while y < body.upperBound {
+            if abs(Int(first[y * w + x]) - Int(second[y * w + x])) > tolerance {
+              columns.append(x)
+              break
+            }
+            y += 1
+          }
+        }
+        guard columns.count >= 4 else { return .unchanged }
+
+        // Summarise each row into a few buckets for the coarse search.
+        let buckets = min(24, columns.count)
+        func summarise(_ pixels: UnsafeBufferPointer<UInt8>) -> (values: [Int16], texture: [Bool]) {
+          var values = [Int16](repeating: 0, count: h * buckets)
+          var texture = [Bool](repeating: false, count: h)
+          for y in body {
+            var low = 255
+            var high = 0
+            for bucket in 0..<buckets {
+              let start = bucket * columns.count / buckets
+              let end = (bucket + 1) * columns.count / buckets
+              var sum = 0
+              for index in start..<end {
+                let value = Int(pixels[y * w + columns[index]])
+                sum += value
+                low = min(low, value)
+                high = max(high, value)
+              }
+              values[y * buckets + bucket] = Int16(sum / max(1, end - start))
+            }
+            texture[y] = high - low > 18
+          }
+          return (values, texture)
+        }
+        let one = summarise(first)
+        let two = summarise(second)
+        let length = body.count
+        let minimumOverlap = max(16, length / 8)
+        guard length > minimumOverlap else { return .unreliable }
+
+        // Blank rows match any offset, so only rows with visible detail are scored.
+        var coarse: [(shift: Int, error: Double)] = []
+        for shift in 1...(length - minimumOverlap) {
+          var total = 0
+          var rows = 0
+          var y = body.lowerBound
+          while y < body.upperBound - shift {
+            if one.texture[y + shift] || two.texture[y] {
+              var error = 0
+              for bucket in 0..<buckets {
+                error += abs(
+                  Int(one.values[(y + shift) * buckets + bucket])
+                    - Int(two.values[y * buckets + bucket]))
+              }
+              // Truncation limits the influence of animations inside the selection.
+              total += min(error / buckets, 48)
+              rows += 1
+            }
+            y += 1
+          }
+          if rows >= 6 { coarse.append((shift, Double(total) / Double(rows))) }
+        }
+        var peaks: [Int] = []
+        for candidate in coarse.sorted(by: { $0.error < $1.error }) where candidate.error < 30 {
+          if peaks.allSatisfy({ abs($0 - candidate.shift) > 2 }) {
+            peaks.append(candidate.shift)
+            if peaks.count == 24 { break }
+          }
+        }
+
+        // Verify the strongest offsets against individual pixels.
+        let step = max(1, columns.count / 160)
+        func verify(_ shift: Int) -> (shift: Int, agreement: Double, error: Double)? {
+          var rows = 0
+          var agreeing = 0
+          var total = 0.0
+          for y in body.lowerBound..<(body.upperBound - shift)
+          where one.texture[y + shift] || two.texture[y] {
+            var sum = 0
+            var count = 0
+            var index = 0
+            while index < columns.count {
+              let x = columns[index]
+              sum += abs(Int(first[(y + shift) * w + x]) - Int(second[y * w + x]))
+              count += 1
+              index += step
+            }
+            let mean = Double(sum) / Double(count)
+            if mean < 6 { agreeing += 1 }
+            total += min(mean, 48)
+            rows += 1
+          }
+          guard rows >= 6 else { return nil }
+          return (shift, Double(agreeing) / Double(rows), total / Double(rows))
+        }
+        var seen = Set<Int>()
+        var verified: [(shift: Int, agreement: Double, error: Double)] = []
+        for peak in peaks {
+          for shift in max(1, peak - 2)...min(length - minimumOverlap, peak + 2)
+          where seen.insert(shift).inserted {
+            if let result = verify(shift), result.agreement >= 0.75, result.error < 9 {
+              verified.append(result)
+            }
+          }
+        }
+        guard let best = verified.min(by: { $0.error < $1.error }) else { return .unreliable }
+        let rivals = verified.filter {
+          abs($0.shift - best.shift) > 3 && $0.error - best.error < 0.35
+            && best.agreement - $0.agreement < 0.02
+        }
+        var chosen = best.shift
+        if !rivals.isEmpty {
+          guard let expected else { return .unreliable }
+          let options = ([best] + rivals).sorted {
+            abs($0.shift - expected) < abs($1.shift - expected)
+          }
+          guard abs(options[0].shift - expected) <= max(6, expected / 5) else { return .unreliable }
+          chosen = options[0].shift
+        }
+        return .moved(ScrollMatch(shift: chosen, header: header, footer: footer))
+      }
+    }
   }
   static func overlap(_ previous: CGImage, _ next: CGImage) -> Int? {
-    guard previous.width == next.width, previous.height == next.height else { return nil }
-    // Preserve enough vertical detail for wide, short selections as well.
-    let w = min(
-      previous.width,
-      max(96, min(384, Int(ceil(Double(previous.width) * 64 / Double(previous.height))))))
-    let a = gray(previous, width: w)
-    let b = gray(next, width: w)
-    let h = a.height
-    guard h > 24 else { return nil }
-    // Keep several separated coarse matches. Repeated text can put the correct
-    // displacement behind another thumbnail-scale minimum; refine before rejecting it.
-    var coarse: [(overlap: Int, error: Double)] = []
-    for overlap in max(12, h / 6)...max(12, h - 8) {
-      var sum = 0.0
-      var count = 0
-      for y in stride(from: 0, to: overlap, by: 2) {
-        for x in stride(from: 8, to: w - 8, by: 2) {
-          sum += Double(abs(Int(a.bytes[(h - overlap + y) * w + x]) - Int(b.bytes[y * w + x])))
-          count += 1
+    guard previous.width == next.width, previous.height == next.height,
+      case .moved(let match) = compare(GrayFrame(previous), GrayFrame(next))
+    else { return nil }
+    return previous.height - match.shift
+  }
+  /// True when two snapshots show no visible difference, even for small movements on sparse pages.
+  static func same(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
+    guard a.bytes.count == b.bytes.count else { return false }
+    var changed = 0
+    for index in a.bytes.indices where abs(Int(a.bytes[index]) - Int(b.bytes[index])) > tolerance {
+      changed += 1
+    }
+    return changed * 2000 <= a.bytes.count
+  }
+  static func same(_ a: CGImage, _ b: CGImage) -> Bool { same(GrayFrame(a), GrayFrame(b)) }
+}
+
+/// Accumulates scrolling frames into one tall image. A sticky header stays only at the top and a
+/// sticky footer only at the bottom.
+struct ScrollComposer {
+  static let maximumHeight = 30000
+  private var segments: [CGImage]
+  private var last: CGImage
+  private var lastGray: GrayFrame
+  private var footer: Int?
+  private(set) var frames = 1
+  private(set) var height: Int
+  private(set) var lastShift: Int?
+  let width: Int
+
+  enum Outcome: Equatable {
+    case appended(Int)
+    case unchanged
+    case unreliable
+    case full
+  }
+
+  init(first: CGImage) {
+    segments = [first]
+    last = first
+    lastGray = GrayFrame(first)
+    width = first.width
+    height = first.height
+  }
+  mutating func add(_ next: CGImage, expected: Int? = nil) -> Outcome {
+    guard next.width == width, next.height == last.height else { return .unreliable }
+    let gray = GrayFrame(next)
+    switch Stitcher.compare(lastGray, gray, expected: expected) {
+    case .unchanged: return .unchanged
+    case .unreliable: return Stitcher.same(lastGray, gray) ? .unchanged : .unreliable
+    case .moved(let match):
+      let frameHeight = next.height
+      let fixed = footer ?? min(match.footer, frameHeight - match.shift - 1)
+      let top = frameHeight - fixed - match.shift
+      guard top >= 0 else { return .unreliable }
+      guard height + match.shift <= Self.maximumHeight,
+        Double(width) * Double(height + match.shift) <= 100_000_000
+      else { return .full }
+      guard
+        let strip = next.cropping(to: CGRect(x: 0, y: top, width: width, height: match.shift))?
+          .detached()
+      else { return .unreliable }
+      if footer == nil {
+        footer = fixed
+        if let head = segments[0].cropping(
+          to: CGRect(x: 0, y: 0, width: width, height: frameHeight - fixed))
+        {
+          segments[0] = head
         }
       }
-      coarse.append((overlap, sum / Double(max(1, count))))
+      segments.append(strip)
+      last = next
+      lastGray = gray
+      height += match.shift
+      lastShift = match.shift
+      frames += 1
+      return .appended(match.shift)
     }
-    var peaks: [Int] = []
-    for candidate in coarse.sorted(by: { $0.error < $1.error }) where candidate.error < 45 {
-      if peaks.allSatisfy({ abs($0 - candidate.overlap) > 2 }) {
-        peaks.append(candidate.overlap)
-        if peaks.count == 12 { break }
-      }
-    }
-    guard !peaks.isEmpty else { return nil }
-    let ratio = Double(previous.height) / Double(h)
-    let radius = max(2, Int(ceil(ratio)) * 2)
-    let fullA = gray(previous, width: previous.width)
-    let fullB = gray(next, width: next.width)
-    var candidates = Set<Int>()
-    for peak in peaks {
-      let center = Int(Double(peak) * ratio)
-      let lower = max(8, center - radius)
-      let upper = min(previous.height - 2, center + radius)
-      if lower <= upper { candidates.formUnion(lower...upper) }
-    }
-    let rowStep = max(1, previous.height / 220)
-    let columnStep = max(1, previous.width / 160)
-    var scores: [(overlap: Int, error: Double)] = []
-    for overlap in candidates.sorted() {
-      var sum = 0.0
-      var count = 0
-      for y in stride(from: 0, to: overlap, by: rowStep) {
-        for x in stride(from: previous.width / 12, to: previous.width * 11 / 12, by: columnStep) {
-          sum += Double(
-            abs(
-              Int(fullA.bytes[(previous.height - overlap + y) * previous.width + x])
-                - Int(fullB.bytes[y * next.width + x])))
-          count += 1
-        }
-      }
-      scores.append((overlap, sum / Double(max(1, count))))
-    }
-    guard let best = scores.min(by: { $0.error < $1.error }), best.error < 8 else { return nil }
-    // Adjacent pixels belong to one alignment peak, not independent evidence of
-    // ambiguity. Compare competing displacements only after native-pixel refinement.
-    let separation = max(4, Int(ceil(ratio)))
-    let competitor =
-      scores.filter { abs($0.overlap - best.overlap) > separation }
-      .map(\.error).min() ?? .infinity
-    guard competitor - best.error > 0.1 else { return nil }
-    return best.overlap
   }
-  static func same(_ a: CGImage, _ b: CGImage) -> Bool {
-    let x = gray(a)
-    let y = gray(b)
-    guard x.bytes.count == y.bytes.count else { return false }
-    return zip(x.bytes, y.bytes).reduce(0.0) { $0 + Double(abs(Int($1.0) - Int($1.1))) }
-      / Double(x.bytes.count) < 1.2
+  private var pieces: [CGImage] {
+    guard let footer, footer > 0,
+      let tail = last.cropping(
+        to: CGRect(x: 0, y: last.height - footer, width: width, height: footer))
+    else { return segments }
+    return segments + [tail]
   }
-  static func append(_ image: CGImage, _ next: CGImage, overlap: Int) throws -> CGImage {
-    let extra = next.height - overlap
-    guard extra > 0, overlap >= 0, overlap < next.height, image.width == next.width else {
-      throw SnapError(message: "Invalid overlap.")
+  /// Renders the accumulated frames, optionally scaled down for a live preview.
+  func image(scaledToWidth target: Int? = nil) throws -> CGImage {
+    let scale = target.map { min(1, Double($0) / Double(width)) } ?? 1
+    let outputWidth = max(1, Int((Double(width) * scale).rounded()))
+    let outputHeight = max(1, Int((Double(height) * scale).rounded()))
+    let context = try ImageProcessor.context(width: outputWidth, height: outputHeight)
+    context.interpolationQuality = scale < 1 ? .medium : .none
+    var y = 0
+    for piece in pieces {
+      // Whole-pixel edges avoid faint seams in scaled previews.
+      let upper = (Double(outputHeight) - Double(y) * scale).rounded()
+      let lower = (Double(outputHeight) - Double(y + piece.height) * scale).rounded()
+      context.draw(
+        piece, in: CGRect(x: 0, y: lower, width: Double(outputWidth), height: upper - lower))
+      y += piece.height
     }
-    let ctx = try ImageProcessor.context(width: image.width, height: image.height + extra)
-    ctx.draw(image, in: CGRect(x: 0, y: extra, width: image.width, height: image.height))
-    guard let strip = next.cropping(to: CGRect(x: 0, y: overlap, width: next.width, height: extra))
-    else { throw SnapError(message: "Cannot crop scroll frame.") }
-    ctx.draw(strip, in: CGRect(x: 0, y: 0, width: next.width, height: extra))
-    return ctx.makeImage()!
+    guard let output = context.makeImage() else {
+      throw SnapError(message: "Cannot assemble the scrolling capture.")
+    }
+    return output
   }
 }
-@MainActor final class ScrollProgress: ObservableObject {
-  @Published var frames = 1
-  @Published var status = "Capturing…"
-  @Published var recovering = false
-  var add = false
-  var stop = false
-  var cancel = false
-}
-struct ScrollProgressView: View {
-  @ObservedObject var progress: ScrollProgress
-  let manual: Bool
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Text("Scrolling Capture").font(.headline)
-      Text("\(progress.frames) frames • \(progress.status)")
-      if manual || progress.recovering {
-        Text(
-          progress.recovering
-            ? "The last frame could not be aligned. Dismiss any dialogs, or scroll back slightly, then retry. Stop & Keep saves the frames already captured."
-            : "Scroll the selected content by about half a page, wait for it to settle, then add a frame."
-        ).font(.caption)
-        Button(progress.recovering ? "Retry Frame" : "Add Frame") { progress.add = true }
-      }
-      HStack {
-        Button("Cancel", role: .destructive) { progress.cancel = true }.keyboardShortcut(
-          .cancelAction)
-        Spacer()
-        Button("Stop & Keep") { progress.stop = true }
-      }
-    }.padding(20).frame(width: 340)
-  }
-}
-extension AppController {
-  func scrolling(
-    rect: CGRect, first: CGImage, debugDirectory: URL? = nil, allowRecovery: Bool = true,
-    manualOverride: Bool? = nil, frameLimit: Int? = nil, windowOverride: SCWindow? = nil
-  ) async throws -> CGImage {
-    let progress = ScrollProgress()
-    func checkCancelled() throws {
-      if progress.cancel { throw CancellationError() }
-      try Task.checkCancellation()
-    }
-    let manual = manualOverride ?? (settings.value.manualScroll || !AXIsProcessTrusted())
-    stopScroll = false
-    let panel = CapturePanel(
-      contentRect: CGRect(x: 0, y: 0, width: 380, height: 170),
-      styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-    panel.level = .floating
-    panel.title = "Scrolling Capture"
-    panel.contentView = NSHostingView(
-      rootView: ScrollProgressView(progress: progress, manual: manual))
-    let scrollPoint = CGPoint(x: rect.minX + min(40, rect.width / 4), y: rect.midY)
-    if let screen = NSScreen.screens.first(where: { Coordinates.quartz($0.frame).intersects(rect) })
-    {
-      let v = screen.visibleFrame
-      let size = panel.frame.size
-      let origins = [
-        CGPoint(x: v.minX + 16, y: v.minY + 16),
-        CGPoint(x: v.maxX - size.width - 16, y: v.minY + 16),
-        CGPoint(x: v.minX + 16, y: v.maxY - size.height - 16),
-        CGPoint(x: v.maxX - size.width - 16, y: v.maxY - size.height - 16),
-      ]
-      if let point = origins.filter({
-        !Coordinates.quartz(CGRect(origin: $0, size: size)).contains(scrollPoint)
-      }).min(by: {
-        Coordinates.quartz(CGRect(origin: $0, size: size)).intersection(rect).area
-          < Coordinates.quartz(CGRect(origin: $1, size: size)).intersection(rect).area
-      }) {
-        panel.setFrameOrigin(point)
-      }
-    }
-    let cancellation = CaptureCancellation { [weak progress, weak panel] in
-      progress?.cancel = true
-      panel?.orderOut(nil)
-    }
-    cancellation.start()
-    defer {
-      cancellation.stop()
-      panel.orderOut(nil)
-    }
-    let sourceWindow: SCWindow?
-    if let windowOverride {
-      sourceWindow = windowOverride
-    } else {
-      sourceWindow = try await capture.scrollingWindow(for: rect)
-    }
-    try checkCancelled()
-    if let sourceWindow { capture.activateScrollingWindow(sourceWindow) }
-    func snapshot() async throws -> CGImage {
-      if let sourceWindow { return try await capture.capture(rect, in: sourceWindow) }
-      return try await capture.capture(rect)
-    }
-    let initial = sourceWindow == nil ? first : try await snapshot()
-    try checkCancelled()
-    panel.orderFrontRegardless()
-    if let directory = debugDirectory {
-      try await Task.detached(priority: .utility) {
-        try Images.data(initial).write(
-          to: directory.appendingPathComponent("ScrollFrame-1.png"), options: .atomic)
-      }.value
-    }
-    var stitched = initial
-    var previous = initial
-    for frame in 2...max(2, min(30, frameLimit ?? settings.value.scrollLimit)) {
-      if progress.cancel { throw CancellationError() }
-      if progress.stop || stopScroll { break }
-      if manual {
-        progress.status = "Waiting for manual scroll"
-        progress.add = false
-        while !progress.add && !progress.stop && !progress.cancel && !stopScroll {
-          try await Task.sleep(for: .milliseconds(100))
-        }
-        if progress.cancel { throw CancellationError() }
-        if progress.stop || stopScroll { break }
-      } else {
-        guard
-          let event = CGEvent(
-            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-            wheel1: -Int32(rect.height * 0.55), wheel2: 0, wheel3: 0)
-        else { throw SnapError(message: "Cannot create scroll event. Use manual scrolling mode.") }
-        event.location = scrollPoint
-        event.post(tap: .cghidEventTap)
-        try await Task.sleep(for: .milliseconds(650))
-      }
-      try checkCancelled()
-      var next = try await snapshot()
-      // Wait for two reasonably stable frames, bounded to avoid indefinite capture on animation.
-      for _ in 0..<3 {
-        try await Task.sleep(for: .milliseconds(200))
-        try checkCancelled()
-        let check = try await snapshot()
-        if Stitcher.same(next, check) {
-          next = check
-          break
-        }
-        next = check
-      }
-      try checkCancelled()
-      if let directory = debugDirectory {
-        let frameImage = next
-        try await Task.detached(priority: .utility) {
-          try Images.data(frameImage).write(
-            to: directory.appendingPathComponent("ScrollFrame-\(frame).png"), options: .atomic)
-        }.value
-      }
-      if Stitcher.same(previous, next) {
-        progress.status = "End reached"
-        break
-      }
-      let a = previous
-      var overlap: Int?
-      while overlap == nil {
-        let candidate = next
-        if !Stitcher.same(a, candidate) {
-          overlap = await Task.detached(priority: .userInitiated) {
-            Stitcher.overlap(a, candidate)
-          }.value
-        }
-        try checkCancelled()
-        if overlap != nil { break }
-        guard allowRecovery else {
-          throw SnapError(
-            message:
-              "Synthetic scrolling frames could not be aligned; inspect the fixture diagnostic frames."
-          )
-        }
-        progress.recovering = true
-        progress.status = "Alignment needs attention • captured frames preserved"
-        progress.add = false
-        while !progress.add && !progress.stop && !progress.cancel && !stopScroll {
-          try await Task.sleep(for: .milliseconds(100))
-        }
-        if progress.cancel { throw CancellationError() }
-        if progress.stop || stopScroll { return stitched }
-        try await Task.sleep(for: .milliseconds(250))
-        try checkCancelled()
-        next = try await snapshot()
-        if Stitcher.same(previous, next) {
-          progress.status = "No new content yet — scroll slightly, then retry"
-        }
-      }
-      progress.recovering = false
-      progress.status = "Capturing…"
-      let b = next
-      try checkCancelled()
-      let output = stitched
-      stitched = try await Task.detached(priority: .userInitiated) {
-        try Stitcher.append(output, b, overlap: overlap!)
-      }.value
-      previous = next
-      progress.frames = frame
-      progress.status = "Capturing…"
-      if stitched.height > 30000 { break }
-    }
-    if progress.cancel { throw CancellationError() }
-    return stitched
+extension CGImage {
+  /// Copies a crop so it does not keep the whole source frame in memory.
+  func detached() -> CGImage? {
+    guard let context = try? ImageProcessor.context(width: width, height: height) else { return nil }
+    context.interpolationQuality = .none
+    context.draw(self, in: CGRect(x: 0, y: 0, width: width, height: height))
+    return context.makeImage()
   }
 }

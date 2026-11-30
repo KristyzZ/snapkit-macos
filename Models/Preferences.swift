@@ -14,6 +14,30 @@ enum CaptureKind: String, CaseIterable, Codable, Identifiable {
   case repeatArea = "Repeat Last Area"
   case text = "Extract Text"
   var id: String { rawValue }
+  var symbol: String {
+    switch self {
+    case .smart: "sparkles.rectangle.stack"
+    case .region: "rectangle.dashed"
+    case .window: "macwindow"
+    case .fullscreen: "display"
+    case .scrolling: "arrow.up.and.down.square"
+    case .repeatArea: "arrow.clockwise.square"
+    case .text: "text.viewfinder"
+    }
+  }
+  var shortName: String {
+    switch self {
+    case .smart: "Smart"
+    case .region: "Region"
+    case .window: "Window"
+    case .fullscreen: "Screen"
+    case .scrolling: "Scroll"
+    case .repeatArea: "Repeat"
+    case .text: "Text"
+    }
+  }
+  /// Modes that can be chosen from the selection toolbar.
+  static let selectable: [CaptureKind] = [.smart, .region, .window, .scrolling, .text]
 }
 struct Workflow: Codable, Identifiable {
   var id = UUID()
@@ -45,8 +69,9 @@ struct Preferences: Codable {
   var preview = true
   var previewSeconds = 5.0
   var format = "png"
-  var scrollLimit = 12
-  var manualScroll = false
+  var scrollFrames = 60
+  var captureOnRelease = false
+  var autoScroll = false
   var shortcuts: [String: UInt32] = [
     "Smart Capture": 18, "Region Capture": 19, "Window Capture": 20, "Fullscreen Capture": 21,
     "Repeat Last Area": 23, "Extract Text": 22, "History": 26, "Editor": 28,
@@ -59,6 +84,34 @@ struct Preferences: Codable {
     Workflow(name: "Beautiful Screenshot", capture: .window, beautify: true),
     Workflow(name: "Ask ChatGPT", capture: .smart, app: "ChatGPT"),
   ]
+}
+extension Preferences {
+  /// Missing or unreadable keys keep their defaults, so adding a setting never resets the others.
+  init(from decoder: Decoder) throws {
+    self.init()
+    let box = try decoder.container(keyedBy: CodingKeys.self)
+    func read<T: Decodable>(_ key: CodingKeys, _ value: inout T) {
+      if let stored = try? box.decodeIfPresent(T.self, forKey: key) { value = stored }
+    }
+    read(.save, &save)
+    read(.folder, &folder)
+    read(.recent, &recent)
+    read(.template, &template)
+    read(.prefix, &prefix)
+    read(.suffix, &suffix)
+    read(.sequence, &sequence)
+    read(.retention, &retention)
+    read(.history, &history)
+    read(.preview, &preview)
+    read(.previewSeconds, &previewSeconds)
+    read(.format, &format)
+    read(.scrollFrames, &scrollFrames)
+    read(.captureOnRelease, &captureOnRelease)
+    read(.autoScroll, &autoScroll)
+    read(.shortcuts, &shortcuts)
+    read(.shortcutModifiers, &shortcutModifiers)
+    read(.workflows, &workflows)
+  }
 }
 @MainActor final class SettingsStore: ObservableObject {
   @Published var value: Preferences { didSet { persist() } }

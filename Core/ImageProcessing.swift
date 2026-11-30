@@ -27,6 +27,44 @@ enum EditTool: String, CaseIterable, Identifiable {
   case redact = "Redact"
   var id: String { rawValue }
 }
+enum AnnotationColor: String, CaseIterable, Identifiable {
+  case red, orange, yellow, green, blue, purple, black, white
+  var id: String { rawValue }
+  var color: NSColor {
+    switch self {
+    case .red: .systemRed
+    case .orange: .systemOrange
+    case .yellow: .systemYellow
+    case .green: .systemGreen
+    case .blue: .systemBlue
+    case .purple: .systemPurple
+    case .black: .black
+    case .white: .white
+    }
+  }
+}
+enum Backdrop {
+  static let names = ["Aurora", "Ocean", "Lavender", "Sunset", "Peach", "Forest", "Midnight", "Paper"]
+  static func colors(_ name: String) -> [CGColor] {
+    func rgb(_ value: UInt32) -> CGColor {
+      CGColor(
+        srgbRed: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255,
+        blue: CGFloat(value & 255) / 255, alpha: 1)
+    }
+    let pair: (UInt32, UInt32) =
+      switch name {
+      case "Ocean": (0x5AC8FA, 0x0A5BD3)
+      case "Lavender": (0xC9B6FF, 0x6F5BD6)
+      case "Sunset": (0xFF9F43, 0xF0437A)
+      case "Peach": (0xFFE0C7, 0xFF9A8B)
+      case "Forest": (0x7ED6A5, 0x146B5A)
+      case "Midnight": (0x0F1426, 0x333F66)
+      case "Paper": (0xFFFFFF, 0xEBEBEF)
+      default: (0x40C8C0, 0x5856D6)
+      }
+    return [rgb(pair.0), rgb(pair.1)]
+  }
+}
 struct Mark: Identifiable {
   var id = UUID()
   var tool: EditTool
@@ -35,6 +73,7 @@ struct Mark: Identifiable {
   var text: String
   var strength: Double
   var number: Int
+  var color: AnnotationColor = .red
   var rect: CGRect {
     CGRect(
       x: min(start.x, end.x), y: min(start.y, end.y), width: abs(start.x - end.x),
@@ -92,12 +131,17 @@ enum ImageProcessor {
         ctx.saveGState()
         ctx.translateBy(x: 0, y: CGFloat(image.height))
         ctx.scaleBy(x: 1, y: -1)
-        ctx.setStrokeColor(NSColor.systemRed.cgColor)
-        ctx.setFillColor(NSColor.systemRed.cgColor)
+        ctx.setStrokeColor(mark.color.color.cgColor)
+        ctx.setFillColor(mark.color.color.cgColor)
+        ctx.setLineJoin(.round)
         ctx.setLineWidth(max(3, CGFloat(image.width) / 350))
         ctx.setLineCap(.round)
         switch mark.tool {
-        case .rectangle: ctx.stroke(r)
+        case .rectangle:
+          let corner = min(CGFloat(image.width) / 160, r.width / 2, r.height / 2)
+          ctx.addPath(
+            CGPath(roundedRect: r, cornerWidth: corner, cornerHeight: corner, transform: nil))
+          ctx.strokePath()
         case .line, .arrow:
           ctx.move(to: mark.start)
           ctx.addLine(to: mark.end)
@@ -105,32 +149,42 @@ enum ImageProcessor {
           if mark.tool == .arrow {
             let a = atan2(mark.end.y - mark.start.y, mark.end.x - mark.start.x)
             let l = max(18, CGFloat(image.width) / 50)
-            for angle in [a - 0.5, a + 0.5] {
-              ctx.move(to: mark.end)
-              ctx.addLine(
-                to: CGPoint(x: mark.end.x - l * cos(angle), y: mark.end.y - l * sin(angle)))
-              ctx.strokePath()
-            }
+            ctx.move(
+              to: CGPoint(x: mark.end.x - l * cos(a - 0.5), y: mark.end.y - l * sin(a - 0.5)))
+            ctx.addLine(to: mark.end)
+            ctx.addLine(
+              to: CGPoint(x: mark.end.x - l * cos(a + 0.5), y: mark.end.y - l * sin(a + 0.5)))
+            ctx.strokePath()
           }
         case .highlight:
           ctx.setFillColor(NSColor.systemYellow.withAlphaComponent(0.4).cgColor)
           ctx.fill(r)
         case .text, .number:
-          if mark.tool == .number {
-            ctx.fillEllipse(
-              in: CGRect(x: mark.start.x - 18, y: mark.start.y - 18, width: 36, height: 36))
-          }
           NSGraphicsContext.saveGraphicsState()
           NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-          let text = mark.tool == .number ? String(mark.number) : mark.text
-          (text as NSString).draw(
-            at: mark.tool == .number
-              ? CGPoint(x: mark.start.x - 8, y: mark.start.y - 12) : mark.start,
-            withAttributes: [
-              .font: NSFont.systemFont(
-                ofSize: mark.tool == .number ? 20 : max(18, mark.strength), weight: .semibold),
-              .foregroundColor: mark.tool == .number ? NSColor.white : NSColor.systemRed,
-            ])
+          if mark.tool == .number {
+            let radius = max(18, CGFloat(image.width) / 70)
+            ctx.fillEllipse(
+              in: CGRect(
+                x: mark.start.x - radius, y: mark.start.y - radius, width: radius * 2,
+                height: radius * 2))
+            let text = String(mark.number) as NSString
+            let attributes: [NSAttributedString.Key: Any] = [
+              .font: NSFont.systemFont(ofSize: radius * 1.1, weight: .bold),
+              .foregroundColor: [.white, .yellow].contains(mark.color) ? NSColor.black : .white,
+            ]
+            let size = text.size(withAttributes: attributes)
+            text.draw(
+              at: CGPoint(x: mark.start.x - size.width / 2, y: mark.start.y - size.height / 2),
+              withAttributes: attributes)
+          } else {
+            (mark.text as NSString).draw(
+              at: mark.start,
+              withAttributes: [
+                .font: NSFont.systemFont(ofSize: max(18, mark.strength), weight: .semibold),
+                .foregroundColor: mark.color.color,
+              ])
+          }
           NSGraphicsContext.restoreGraphicsState()
         default: break
         }
@@ -153,8 +207,11 @@ enum ImageProcessor {
   }
   static func beauty(_ image: CGImage, style: BeautyStyle) throws -> CGImage {
     let pad = CGFloat(style.padding)
+    // The window frame grows with large (Retina) captures so that it stays legible.
+    let unit = max(1, min(3, CGFloat(image.width) / 700))
+    let bar = style.frame ? 32 * unit : 0
     var w = CGFloat(image.width) + pad * 2
-    var h = CGFloat(image.height) + pad * 2 + (style.frame ? 32 : 0)
+    var h = CGFloat(image.height) + pad * 2 + bar
     let ratio: CGFloat? = ["1:1": 1, "16:9": 16.0 / 9, "4:3": 4.0 / 3, "9:16": 9.0 / 16][
       style.aspect]
     if let ratio { if w / h < ratio { w = h * ratio } else { h = w / ratio } }
@@ -180,17 +237,7 @@ enum ImageProcessor {
           blue: CGFloat(value & 255) / 255, alpha: 1))
       ctx.fill(bounds)
     } else {
-      let colors: [CGColor] =
-        style.background == "Midnight"
-        ? [
-          NSColor(calibratedRed: 0.06, green: 0.08, blue: 0.15, alpha: 1).cgColor,
-          NSColor(calibratedRed: 0.2, green: 0.25, blue: 0.4, alpha: 1).cgColor,
-        ]
-        : style.background == "Paper"
-          ? [NSColor.white.cgColor, NSColor(white: 0.92, alpha: 1).cgColor]
-          : style.background == "Sunset"
-            ? [NSColor.systemOrange.cgColor, NSColor.systemPink.cgColor]
-            : [NSColor.systemTeal.cgColor, NSColor.systemIndigo.cgColor]
+      let colors = Backdrop.colors(style.background)
       if let gradient = CGGradient(
         colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 1])
       {
@@ -199,13 +246,13 @@ enum ImageProcessor {
     }
     let imageY =
       style.position == "Top"
-      ? h - pad - CGFloat(image.height) - (style.frame ? 32 : 0)
-      : style.position == "Bottom" ? pad : (h - CGFloat(image.height)) / 2 - (style.frame ? 16 : 0)
+      ? h - pad - CGFloat(image.height) - bar
+      : style.position == "Bottom" ? pad : (h - CGFloat(image.height) - bar) / 2
     let rect = CGRect(
       x: (w - CGFloat(image.width)) / 2, y: imageY, width: CGFloat(image.width),
       height: CGFloat(image.height))
     let frame = rect.union(
-      style.frame ? CGRect(x: rect.minX, y: rect.maxY, width: rect.width, height: 32) : rect)
+      style.frame ? CGRect(x: rect.minX, y: rect.maxY, width: rect.width, height: bar) : rect)
     let path = CGPath(
       roundedRect: frame, cornerWidth: style.radius, cornerHeight: style.radius, transform: nil)
     ctx.saveGState()
@@ -225,11 +272,12 @@ enum ImageProcessor {
       for (i, color) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
         ctx.setFillColor(color.cgColor)
         ctx.fillEllipse(
-          in: CGRect(x: rect.minX + 14 + CGFloat(i) * 18, y: rect.maxY + 11, width: 10, height: 10))
+          in: CGRect(
+            x: rect.minX + (14 + CGFloat(i) * 18) * unit, y: rect.maxY + 11 * unit,
+            width: 10 * unit, height: 10 * unit))
       }
     }
     guard let output = ctx.makeImage() else { throw SnapError(message: "Beautification failed.") }
-    _ = bounds
     return output
   }
 }

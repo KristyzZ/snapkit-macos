@@ -3,217 +3,311 @@ import ApplicationServices
 import ServiceManagement
 import SwiftUI
 
+enum SettingsPane: String, CaseIterable, Identifiable {
+  case general = "General"
+  case capture = "Capture"
+  case shortcuts = "Shortcuts"
+  case naming = "File Naming"
+  case history = "History"
+  case workflows = "Workflows"
+  case integrations = "Integrations"
+  case permissions = "Permissions"
+  var id: String { rawValue }
+  var symbol: String {
+    switch self {
+    case .general: "gearshape.fill"
+    case .capture: "camera.viewfinder"
+    case .shortcuts: "keyboard.fill"
+    case .naming: "character.cursor.ibeam"
+    case .history: "clock.fill"
+    case .workflows: "bolt.fill"
+    case .integrations: "paperplane.fill"
+    case .permissions: "hand.raised.fill"
+    }
+  }
+  var tint: Color {
+    switch self {
+    case .general: .gray
+    case .capture: .blue
+    case .shortcuts: .indigo
+    case .naming: .teal
+    case .history: .orange
+    case .workflows: .purple
+    case .integrations: .green
+    case .permissions: .pink
+    }
+  }
+}
 struct SettingsView: View {
   @ObservedObject var controller: AppController
   @ObservedObject var store: SettingsStore
   @AppStorage("beautyPresets") var beautyPresets = Data()
-  @State var tab: String
+  @State var pane: SettingsPane
   @State var permissionRefresh = false
   init(controller: AppController, initialTab: String) {
     self.controller = controller
     store = controller.settings
-    _tab = State(initialValue: initialTab)
+    _pane = State(initialValue: SettingsPane(rawValue: initialTab) ?? .general)
   }
-  let tabs = [
-    "General", "Capture", "Shortcuts", "File Naming", "History", "Integrations", "Workflows",
-    "Permissions",
-  ]
   var body: some View {
     NavigationSplitView {
-      List(tabs, id: \.self, selection: $tab) { name in Text(name).tag(name) }
-        .navigationSplitViewColumnWidth(155)
-    } detail: {
-      Form {
-        switch tab {
-        case "General":
-          Section("General") {
-            Toggle(
-              "Launch at login",
-              isOn: Binding(
-                get: { SMAppService.mainApp.status == .enabled },
-                set: { enabled in
-                  do {
-                    if enabled {
-                      try SMAppService.mainApp.register()
-                    } else {
-                      try SMAppService.mainApp.unregister()
-                    }
-                  } catch { controller.alert(error.localizedDescription) }
-                }))
-            Toggle("Show floating preview", isOn: $store.value.preview)
-            Slider(value: $store.value.previewSeconds, in: 2...20, step: 1) {
-              Text("Preview: \(Int(store.value.previewSeconds)) seconds")
-            }
-            Button("Reset Preferences to Defaults") {
-              store.value = Preferences()
-              controller.registerShortcuts()
-            }
-            Text("Offline by design. No account, cloud backend, telemetry, or external AI.")
-              .foregroundStyle(.secondary)
-          }
-        case "Capture":
-          Section("Destination") {
-            Toggle("Copy and save captures", isOn: $store.value.save)
-            LabeledContent("Save folder", value: store.value.folder)
-            Button("Choose Folder…") { controller.chooseFolder() }
-            Picker("Format", selection: $store.value.format) {
-              Text("PNG").tag("png")
-              Text("JPEG").tag("jpg")
-            }
-          }
-          Section("Scrolling Capture") {
-            Stepper(
-              "Maximum frames: \(store.value.scrollLimit)", value: $store.value.scrollLimit,
-              in: 2...30)
-            Toggle("Manual scrolling", isOn: $store.value.manualScroll)
-            Text(
-              "Select content without fixed headers. Automatic capture requires Accessibility permission. Press Stop in the progress window to finish, or Cancel to discard. Manual mode captures after you scroll and press Add Frame."
-            ).font(.caption)
-          }
-        case "Shortcuts":
-          Section("Global Shortcuts") {
-            Text(
-              "Click a shortcut to record a new combination. Include ⌘, ⌥, or ⌃. Escape cancels; Delete disables. Unavailable combinations are reported below. Native screenshot shortcuts are never changed."
-            ).font(.caption)
-            ForEach(
-              CaptureKind.allCases.map(\.rawValue) + ["History", "Editor", "Toggle Destination"],
-              id: \.self
-            ) { name in shortcut(name, label: name) }
-            Button("Reset Shortcuts") {
-              store.value.shortcuts = Preferences().shortcuts
-              store.value.shortcutModifiers = [:]
-              controller.registerShortcuts()
-            }
-            if !controller.shortcuts.conflicts.isEmpty {
-              Text("Unavailable: " + controller.shortcuts.conflicts.joined(separator: ", "))
-                .foregroundStyle(.red)
-            }
-          }
-        case "File Naming":
-          Section("Filename Template") {
-            TextField("Template", text: $store.value.template)
-            TextField("Prefix", text: $store.value.prefix)
-            TextField("Suffix", text: $store.value.suffix)
-            Text("Variables: {app}, {title}, {date}, {time}, {seq}, {prefix}, {suffix}").font(
-              .caption)
-            Text(
-              "Preview: "
-                + Naming.name(
-                  template: store.value.template, app: "Safari", title: "Example", date: Date(),
-                  sequence: store.value.sequence + 1, prefix: store.value.prefix,
-                  suffix: store.value.suffix) + "." + store.value.format
-            ).textSelection(.enabled)
-            Text(
-              "Window titles are included where macOS exposes them. Existing files are never overwritten."
-            ).font(.caption).foregroundStyle(.secondary)
-          }
-        case "History":
-          Section("Local History") {
-            Toggle("Keep capture history", isOn: $store.value.history)
-            Stepper(
-              "Retention: \(store.value.retention) days", value: $store.value.retention, in: 1...90)
-            Text(controller.history.directory.path).font(.caption).textSelection(.enabled)
-            Button("Clean Expired History Now") {
-              controller.history.clean(days: store.value.retention)
-            }
-            Text(
-              "Turning history off stops new history writes. Existing items expire through normal cleanup or can be deleted individually. Permanent saved captures are never cleaned."
-            ).font(.caption)
-          }
-        case "Integrations":
-          Section("Direct to App") {
-            Text(
-              "ChatGPT and Discord use the clipboard-and-open fallback. Select the intended conversation and press ⌘V. SnapKit does not automatically send, submit, or replace text."
-            )
-            Text(
-              "Automatic insertion is not enabled because focus and attachment state cannot be reliably verified across app versions."
-            ).font(.caption).foregroundStyle(.secondary)
-          }
-        case "Workflows":
-          Section("Workflows") {
-            ForEach($store.value.workflows) { $workflow in
-              DisclosureGroup(workflow.name) {
-                TextField("Name", text: $workflow.name)
-                Picker("Capture", selection: $workflow.capture) {
-                  ForEach(CaptureKind.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Toggle("Beautify", isOn: $workflow.beautify)
-                if workflow.beautify {
-                  Picker("Style", selection: $workflow.beauty.background) {
-                    ForEach(["Aurora", "Midnight", "Paper", "Sunset"], id: \.self) { Text($0) }
-                  }
-                  if let saved = try? JSONDecoder().decode(
-                    [String: BeautyStyle].self, from: beautyPresets), !saved.isEmpty
-                  {
-                    Menu("Apply Saved Presentation Preset") {
-                      ForEach(saved.keys.sorted(), id: \.self) { name in
-                        Button(name) { if let style = saved[name] { workflow.beauty = style } }
-                      }
-                    }
-                  }
-                }
-                TextField(
-                  "Filename template (blank uses default)", text: $workflow.filenameTemplate)
-                Toggle("Extract text instead of image", isOn: $workflow.ocr)
-                Toggle("Save image", isOn: $workflow.save)
-                if workflow.save {
-                  TextField("Folder (blank uses default)", text: $workflow.folder)
-                  Button("Choose Workflow Folder…") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = false
-                    panel.canChooseDirectories = true
-                    if panel.runModal() == .OK, let url = panel.url { workflow.folder = url.path }
-                  }
-                }
-                Picker("Transfer to", selection: $workflow.app) {
-                  ForEach(["None", "ChatGPT", "Discord"], id: \.self) { Text($0) }
-                }
-                shortcut(workflow.id.uuidString, label: "Shortcut")
-                if let error = workflow.validation { Text(error).foregroundStyle(.red) }
-                Button("Delete Workflow", role: .destructive) {
-                  store.value.shortcuts.removeValue(forKey: workflow.id.uuidString)
-                  store.value.workflows.removeAll { $0.id == workflow.id }
-                  controller.registerShortcuts()
-                }
-              }
-            }
-            Button("Add Workflow") { store.value.workflows.append(Workflow()) }
-            Text(
-              "Order: Capture → Beautify → History → OCR or Copy Image → Save → Open Destination App. App transfer always follows processing."
-            ).font(.caption)
-          }
-        case "Permissions":
-          Section("Screen Recording") {
-            LabeledContent(
-              "Status",
-              value: controller.screenCaptureAvailable || CGPreflightScreenCaptureAccess()
-                ? "Granted" : "Not granted")
-            Text(
-              "Required to capture pixels from other apps. SnapKit captures only on request; it does not record continuously."
-            )
-            Button("Check / Request Screen Recording Access") {
-              Task {
-                _ = await controller.verifyScreenPermission()
-                permissionRefresh.toggle()
-              }
-            }
-            if !controller.permissionError.isEmpty {
-              Text(controller.permissionError).font(.caption).textSelection(.enabled)
-            }
-            Button("Open Screen Recording Settings") { openPrivacy("Privacy_ScreenCapture") }
-          }
-          Section("Accessibility (optional)") {
-            LabeledContent("Status", value: AXIsProcessTrusted() ? "Granted" : "Not granted")
-            Text(
-              "Enables UI element detection for Smart Capture and automatic scrolling. Manual region capture works without it."
-            )
-            Button("Open Accessibility Settings") { openPrivacy("Privacy_Accessibility") }
-            Button("Refresh Status") { permissionRefresh.toggle() }
-          }
-        default: EmptyView()
+      List(SettingsPane.allCases, selection: $pane) { item in
+        Label {
+          Text(item.rawValue)
+        } icon: {
+          Image(systemName: item.symbol).font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white).frame(width: 22, height: 22)
+            .background(item.tint.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-      }.formStyle(.grouped).id(tab + String(permissionRefresh))
-    }.frame(minWidth: 720, minHeight: 520)
+        .padding(.vertical, 2).tag(item)
+      }
+      .navigationSplitViewColumnWidth(190)
+      .toolbar(removing: .sidebarToggle)
+    } detail: {
+      Form { content }.formStyle(.grouped).navigationTitle(pane.rawValue)
+        .id(pane.rawValue + String(permissionRefresh))
+    }
+    .frame(minWidth: 720, minHeight: 520)
+  }
+  @ViewBuilder var content: some View {
+    switch pane {
+    case .general: general
+    case .capture: captureSettings
+    case .shortcuts: shortcutSettings
+    case .naming: naming
+    case .history: historySettings
+    case .workflows: workflows
+    case .integrations: integrations
+    case .permissions: permissions
+    }
+  }
+  func note(_ text: String) -> some View {
+    Text(text).font(.callout).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+  @ViewBuilder var general: some View {
+    Section {
+      Toggle(
+        "Launch at login",
+        isOn: Binding(
+          get: { SMAppService.mainApp.status == .enabled },
+          set: { enabled in
+            do {
+              if enabled {
+                try SMAppService.mainApp.register()
+              } else {
+                try SMAppService.mainApp.unregister()
+              }
+              permissionRefresh.toggle()
+            } catch { controller.alert(error.localizedDescription) }
+          }))
+    }
+    Section("Floating Preview") {
+      Toggle("Show a thumbnail after each capture", isOn: $store.value.preview)
+      LabeledContent("Dismiss after") {
+        HStack {
+          Slider(value: $store.value.previewSeconds, in: 2...20, step: 1).frame(width: 180)
+          Text("\(Int(store.value.previewSeconds)) s").monospacedDigit().frame(width: 34)
+        }
+      }.disabled(!store.value.preview)
+    }
+    Section {
+      Button("Reset Preferences to Defaults") {
+        store.value = Preferences()
+        controller.registerShortcuts()
+      }
+      note("Offline by design. No account, cloud backend, telemetry, or external AI.")
+    }
+  }
+  @ViewBuilder var captureSettings: some View {
+    Section("Selection") {
+      Toggle("Capture as soon as the mouse is released", isOn: $store.value.captureOnRelease)
+      note("When off, adjust the area with its handles, then press Return.")
+    }
+    Section("Destination") {
+      Picker("After capturing", selection: $store.value.save) {
+        Text("Copy to clipboard").tag(false)
+        Text("Copy and save").tag(true)
+      }
+      LabeledContent("Save folder") {
+        HStack {
+          Text((store.value.folder as NSString).abbreviatingWithTildeInPath)
+            .help(store.value.folder)
+            .lineLimit(1).truncationMode(.middle)
+          Button("Choose…") { controller.chooseFolder() }
+        }
+      }
+      Picker("Format", selection: $store.value.format) {
+        Text("PNG").tag("png")
+        Text("JPEG").tag("jpg")
+      }.pickerStyle(.segmented)
+    }
+    Section("Scrolling Capture") {
+      Toggle("Start with auto-scroll", isOn: $store.value.autoScroll)
+      Stepper(
+        "Auto-scroll limit: \(store.value.scrollFrames) frames", value: $store.value.scrollFrames,
+        in: 5...150, step: 5)
+      note(
+        "Scroll as far as you like, then press Done. Auto-scroll can also be switched on during a capture and needs Accessibility access."
+      )
+    }
+  }
+  @ViewBuilder var shortcutSettings: some View {
+    Section("Capture") {
+      ForEach(CaptureKind.allCases) { shortcut($0.rawValue, label: $0.rawValue) }
+    }
+    Section("Library") {
+      ForEach(["History", "Editor", "Toggle Destination"], id: \.self) { shortcut($0, label: $0) }
+    }
+    Section {
+      Button("Reset Shortcuts") {
+        store.value.shortcuts = Preferences().shortcuts
+        store.value.shortcutModifiers = [:]
+        controller.registerShortcuts()
+      }
+      if !controller.shortcuts.conflicts.isEmpty {
+        Text("Unavailable: " + controller.shortcuts.conflicts.joined(separator: ", "))
+          .foregroundStyle(.red)
+      }
+      note(
+        "Click a shortcut to record a new one. Include ⌘, ⌥, or ⌃. Escape cancels and Delete disables. macOS screenshot shortcuts are never changed."
+      )
+    }
+  }
+  @ViewBuilder var naming: some View {
+    Section("Template") {
+      TextField("Template", text: $store.value.template)
+      TextField("Prefix", text: $store.value.prefix)
+      TextField("Suffix", text: $store.value.suffix)
+      note("Variables: {app}, {title}, {date}, {time}, {seq}, {prefix}, {suffix}")
+    }
+    Section("Preview") {
+      Text(
+        Naming.name(
+          template: store.value.template, app: "Safari", title: "Example", date: Date(),
+          sequence: store.value.sequence + 1, prefix: store.value.prefix,
+          suffix: store.value.suffix) + "." + store.value.format
+      ).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+      note("Existing files are never overwritten.")
+    }
+  }
+  @ViewBuilder var historySettings: some View {
+    Section {
+      Toggle("Keep capture history", isOn: $store.value.history)
+      Stepper(
+        "Keep captures for \(store.value.retention) days", value: $store.value.retention, in: 1...90)
+    }
+    Section {
+      Button("Show in Finder") { NSWorkspace.shared.open(controller.history.directory) }
+      Button("Clean Expired History Now") { controller.history.clean(days: store.value.retention) }
+      note("History stays on this Mac. Saved screenshots are never removed by cleanup.")
+    }
+  }
+  @ViewBuilder var integrations: some View {
+    Section("Send to App") {
+      note(
+        "For ChatGPT and Discord, SnapKit copies the image and opens the app. Choose the conversation and press ⌘V. Nothing is sent or submitted for you."
+      )
+    }
+  }
+  @ViewBuilder var workflows: some View {
+    Section {
+      ForEach($store.value.workflows) { $workflow in
+        DisclosureGroup {
+          workflowEditor($workflow)
+        } label: {
+          Label(workflow.name, systemImage: workflow.capture.symbol)
+        }
+      }
+      Button {
+        store.value.workflows.append(Workflow())
+      } label: {
+        Label("Add Workflow", systemImage: "plus")
+      }
+    } footer: {
+      note("Order: capture, style, history, copy, save, then open the destination app.")
+    }
+  }
+  @ViewBuilder func workflowEditor(_ workflow: Binding<Workflow>) -> some View {
+    let value = workflow.wrappedValue
+    TextField("Name", text: workflow.name)
+    Picker("Capture", selection: workflow.capture) {
+      ForEach(CaptureKind.allCases) { Text($0.rawValue).tag($0) }
+    }
+    Toggle("Beautify", isOn: workflow.beautify)
+    if value.beautify {
+      Picker("Background", selection: workflow.beauty.background) {
+        ForEach(Backdrop.names, id: \.self) { Text($0) }
+      }
+      if let saved = try? JSONDecoder().decode([String: BeautyStyle].self, from: beautyPresets),
+        !saved.isEmpty
+      {
+        Menu("Apply Saved Preset") {
+          ForEach(saved.keys.sorted(), id: \.self) { name in
+            Button(name) { if let style = saved[name] { workflow.wrappedValue.beauty = style } }
+          }
+        }
+      }
+    }
+    TextField("Filename template (blank uses default)", text: workflow.filenameTemplate)
+    Toggle("Extract text instead of image", isOn: workflow.ocr)
+    Toggle("Save image", isOn: workflow.save)
+    if value.save {
+      TextField("Folder (blank uses default)", text: workflow.folder)
+      Button("Choose Workflow Folder…") {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK, let url = panel.url { workflow.wrappedValue.folder = url.path }
+      }
+    }
+    Picker("Open afterwards", selection: workflow.app) {
+      ForEach(["None", "ChatGPT", "Discord"], id: \.self) { Text($0) }
+    }
+    shortcut(value.id.uuidString, label: "Shortcut")
+    if let error = value.validation { Text(error).foregroundStyle(.red) }
+    Button("Delete Workflow", role: .destructive) {
+      store.value.shortcuts.removeValue(forKey: value.id.uuidString)
+      store.value.workflows.removeAll { $0.id == value.id }
+      controller.registerShortcuts()
+    }
+  }
+  @ViewBuilder var permissions: some View {
+    let screen = controller.screenCaptureAvailable || CGPreflightScreenCaptureAccess()
+    Section {
+      status("Screen Recording", granted: screen)
+      note("Required to capture the screen. SnapKit captures only when you ask.")
+      HStack {
+        Button("Check Access") {
+          Task {
+            _ = await controller.verifyScreenPermission()
+            permissionRefresh.toggle()
+          }
+        }
+        Button("Open System Settings") { openPrivacy("Privacy_ScreenCapture") }
+      }
+      if !controller.permissionError.isEmpty {
+        note(controller.permissionError).textSelection(.enabled)
+      }
+    }
+    Section {
+      status("Accessibility", granted: AXIsProcessTrusted(), optional: true)
+      note("Enables element detection in Smart Capture and automatic scrolling.")
+      HStack {
+        Button("Refresh") { permissionRefresh.toggle() }
+        Button("Open System Settings") { openPrivacy("Privacy_Accessibility") }
+      }
+    }
+  }
+  func status(_ title: String, granted: Bool, optional: Bool = false) -> some View {
+    LabeledContent {
+      Label(
+        granted ? "Granted" : optional ? "Optional" : "Not granted",
+        systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
+      ).foregroundStyle(granted ? Color.green : .orange)
+    } label: {
+      Text(title).font(.headline)
+    }
   }
   func openPrivacy(_ pane: String) {
     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane) {
@@ -234,7 +328,7 @@ struct SettingsView: View {
           store.value.shortcutModifiers.removeValue(forKey: name)
         }
         controller.registerShortcuts()
-      }.frame(width: 170, height: 26).accessibilityElement(children: .contain)
+      }.frame(width: 150, height: 26).accessibilityElement(children: .contain)
     }
   }
 }

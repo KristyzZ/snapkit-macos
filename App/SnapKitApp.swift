@@ -30,8 +30,24 @@ import SwiftUI
   func applicationDidFinishLaunching(_ notification: Notification) {
     let started = ProcessInfo.processInfo.systemUptime
     NSApp.setActivationPolicy(.accessory)
+    if let flag = CommandLine.arguments.firstIndex(of: "--render-docs"),
+      CommandLine.arguments.count > flag + 1
+    {
+      let directory = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
+      Task { await DocsRenderer.run(directory: directory) }
+      return
+    }
     controller = AppController()
     controller.start()
+    if let flag = CommandLine.arguments.firstIndex(of: "--verify-live-scroll"),
+      CommandLine.arguments.count > flag + 1
+    {
+      Task {
+        await LiveScrollCheck.run(
+          controller: controller, reportURL: URL(fileURLWithPath: CommandLine.arguments[flag + 1]),
+          manual: CommandLine.arguments.contains("--manual"))
+      }
+    }
     if let flag = CommandLine.arguments.firstIndex(of: "--verify-fixture-cancellation"),
       CommandLine.arguments.count > flag + 1
     {
@@ -93,7 +109,7 @@ import SwiftUI
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    if !flag { controller.showSettings() }
+    if !flag { controller?.showSettings() }
     return true
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
