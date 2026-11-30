@@ -50,6 +50,8 @@ Select the scrolling content and press **Start Scrolling**. Scroll at your own p
 <img src="docs/images/scrolling.png" alt="Scrolling capture panel with a live preview">
 
 - Fixed headers, footers and sidebars inside the selection are recognised, so bars appear once.
+- Scrolled too far? Scroll back up and the extra part is removed. Scroll down again to continue.
+- Frames are streamed continuously, so brisk scrolling is followed. A jump of nearly a whole selection height between frames can still lose it; a taller selection allows faster scrolling.
 - Switch on **Auto-scroll** to have SnapKit scroll for you and stop at the end of the page.
 - If it loses its place, scroll back a little and capture resumes. Frames already captured are kept.
 

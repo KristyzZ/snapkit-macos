@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Scrolling back during a scrolling capture trims the extra content.
+- Scrolling capture now uses a continuous frame stream and faster alignment, so quicker scrolling is followed.
+- Fixed rounded window corners repeating down captures whose selection reached the bottom of a window.
+
 ## 0.2.0 — 2026-11-30 (development)
 
 - New selection overlay: eight resize handles, size badge, crosshair, glass mode toolbar, Shift for square, Space to move while drawing, optional capture on release.

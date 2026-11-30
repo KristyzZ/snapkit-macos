@@ -57,13 +57,21 @@ private final class CheckDocument: NSView {
       let first = try await controller.capture.capture(rect, in: target)
       let started = Date()
       // The manual check scrolls part of the way, like a person would, and then presses Done.
-      let distance: CGFloat = 900
+      // It scrolls quickly down, then partly back up, so that the end gets trimmed.
+      let furthest: CGFloat = 2400
+      let distance: CGFloat = 1500
       let person = Task {
         guard manual else { return }
-        try await Task.sleep(for: .milliseconds(1500))
-        for offset in stride(from: CGFloat(60), through: distance, by: 60) {
+        // Capture needs a moment to activate the window and start streaming.
+        try await Task.sleep(for: .milliseconds(2500))
+        for offset in stride(from: CGFloat(100), through: furthest, by: 100) {
           document.scroll(CGPoint(x: 0, y: offset))
-          try await Task.sleep(for: .milliseconds(250))
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        for offset in stride(from: furthest - 100, through: distance, by: -100) {
+          document.scroll(CGPoint(x: 0, y: offset))
+          try await Task.sleep(for: .milliseconds(25))
         }
         try await Task.sleep(for: .milliseconds(900))
         controller.stopScroll = true
@@ -83,6 +91,10 @@ private final class CheckDocument: NSView {
       report["width"] = stitched.width
       report["height"] = stitched.height
       report["expectedHeight"] = expected
+      if manual {
+        report["scrolledPointsPerSecond"] = 4000
+        report["trimmedPoints"] = Double(furthest - distance)
+      }
       guard abs(stitched.height - expected) <= 2 else {
         throw SnapError(message: "Stitched height differs from the scrolled height.")
       }

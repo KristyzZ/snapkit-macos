@@ -72,7 +72,7 @@ import SwiftUI
       progress.canAutomate = true
       progress.frames = composer.frames
       progress.height = composer.height
-      progress.status = "Capturing as you scroll. Press Done to finish."
+      progress.status = "Scroll back to trim, or press Done to finish."
       progress.thumbnail = Images.ns(try composer.image(scaledToWidth: 400))
       let region = CGRect(x: stage.minX + 230, y: stage.minY + 140, width: 560, height: 520)
       let reader = panel(region, level: level)
