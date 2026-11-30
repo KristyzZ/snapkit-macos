@@ -1,0 +1,35 @@
+# Implementation roadmap
+
+Status words distinguish code from acceptance: **tested** means direct evidence; **manual pending** means implemented but not fully exercised; **partial** means a requirement remains limited. No phase is claimed fully accepted while its system tests remain open. Work on later deterministic components proceeded while macOS permissions were being resolved.
+
+| Phase | Implementation | Verification / remaining work |
+|---|---|---|
+| 0 Environment/project | Native Xcode project, Git main, private GitHub repository, documentation, local build | Debug and universal Release build succeed; native Settings observed. Repository visibility verified private. |
+| 1 Core utility | Menu bar, accessory lifecycle, region/window/display snapshots, destinations, persistent settings, configurable global shortcuts | Runtime reports status item, accessory policy, no default shortcut conflicts. Settings persistence and collision tests pass. Actual screen/paste/save tests pending permission verification. |
+| 2 Productivity | Local history, source metadata, repeat region, preview, naming, OCR, drag providers | Retention boundary, filename and local OCR tests pass. Preview/drag/repeat/live history acceptance pending. |
+| 3 Smart capture | Accessible UI parent traversal, window fallback, overlay, manual adjustment, nested candidates | Coordinate round trip tested; live Accessibility and mixed-DPI displays pending. Cross-display rectangles explicitly unsupported. |
+| 4 Editor/presentation | Raster crop/resize, arrows/lines/rectangles/text/highlight/numbers, blur/pixelation/redaction, operation undo/redo, flattened copy/save/drag, backgrounds, custom presentation presets | Pixel redaction/export, resize/crop and presentation dimensions tested. Full visual export acceptance pending. Partial: annotation regions adjusted by undo/redraw, no object editing; resize/presentation settings outside undo history. |
+| 5 Scrolling | Bounded automatic/manual capture, stabilization, overlap search, end detection, cancellation | Synthetic overlap/pixel ordering/ambiguity tests pass. Real-app acceptance pending. Sticky headers/dynamic content may require exclusion/manual mode. |
+| 6 Automation | Validated workflow plan, configuration UI, custom filenames/folders/shortcuts, built-in styling, OCR, app dispatch | Planning order tests and UI inspection pass. ChatGPT/Discord use documented copy/open fallback. Partial: no verified automatic insertion; workflows do not include redaction commands. |
+| 7 Release preparation | Local universal build, optional existing-certificate signing, documentation, runtime/performance probes | Performance measured with stated limits. Intel/macOS 15, Light Mode, multi-monitor, denied-permission edge cases and full system acceptance remain pending. |
+
+## V1 feature status
+
+1. Capture destination — implemented, deterministic output components tested; live paste/save pending.
+2. Quick switch — implemented; persistence tested, menu interaction pending.
+3. Global shortcuts — native registration implemented, recorder/config/reset and workflow bindings implemented; cross-app activation pending.
+4. Smart Crop — implemented structural detection with manual fallback; live verification pending.
+5. Scrolling — implemented conservative stitcher and manual fallback; synthetic tests passed, application testing pending.
+6. Repeat area — implemented with display identity validation; live/multi-monitor pending.
+7. Direct to App — reliable clipboard/open fallback implemented; automatic attachment not implemented and not claimed.
+8. OCR — implemented locally; synthetic Vision recognition tested; selectable recognized text view available.
+9. File naming — implemented and tested, including byte limits and collision handling; title is best effort.
+10. History — implemented and cleanup boundaries tested; live preview/drag verification pending.
+11. Blur/redaction — implemented; secure flattened solid-redaction export tested; adjust via undo/redraw.
+12. Quick editor — listed tools implemented; full visual and drag verification pending, unified setting undo incomplete.
+13. Beautification — implemented with asynchronous previews, built-in/custom presets; export geometry and 12MP path tested.
+14. Workflows — functional editor and ordered execution plan implemented/tested; advanced processing extensibility remains partial.
+
+## Next acceptance steps
+
+Use only the generated synthetic fixture for automated system testing. Verify permission status in the certificate-signed Release app. Test region capture, clipboard paste into Preview, saved output, history, repeat area, editor exports, OCR, cancellation, global shortcuts from another app, then scrolling in Preview and a browser. Verify destination persistence after restart. Never commit captured images or clipboard contents. Record each observed result in VERIFICATION.md. Complete Light/Dark, multi-monitor and Intel testing when the relevant environments are available.

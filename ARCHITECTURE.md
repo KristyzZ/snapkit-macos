@@ -1,0 +1,36 @@
+# Architecture
+
+SwiftUI supplies Settings, history, preview, and editor UI. AppKit owns the application lifecycle, NSStatusItem/NSMenu, independent windows, the overlay, pasteboard, and native file panels. The app is an accessory process (`LSUIElement` and `.accessory`) without a persistent Dock icon. No external dependencies or network services exist.
+
+## Boundaries
+
+- `App/`: SwiftUI entry point, delegate, and main-actor AppController coordinating capture, workflow execution, windows and menus. Closed windows are removed from the registry to release image state.
+- `Models/`: centralized Brand, Codable preferences/workflows/last area, and deterministic filename generation. UserDefaults persists settings immediately. App identifier and product name also appear in Info.plist/Xcode build metadata and must change together when rebranding.
+- `Core/Services.swift`: ScreenCaptureKit snapshots, Accessibility/window geometry discovery, local Vision OCR, image codecs/pasteboard, and owned history storage.
+- `Core/WorkflowEngine.swift`: deterministic validation/planning, consumed by the actual orchestration loop. Processing precedes external app transfer.
+- `Core/Shortcuts.swift`: Carbon RegisterEventHotKey bindings. No event tap or Accessibility is required for global shortcuts. Native registration reports conflicts; it cannot enumerate all app-local key equivalents.
+- `Core/ImageProcessing.swift`: original-preserving raster edits and high-resolution presentation rendering. Secure redaction replaces pixels before encoding. Core Image blur/pixelation and Core Graphics shapes flatten to CGImage.
+- `Core/Scrolling.swift`: bounded automatic/manual capture, stable-frame sampling, grayscale overlap search with ambiguity rejection, and pixel stitching.
+- `Features/`: reusable native UI, selection overlay, editor model, lazy history thumbnails and shortcut recorder.
+
+## Coordinates and capture
+
+Selection uses AppKit global points (bottom-left orientation), converted with the primary display's height into Quartz global points (top-left orientation). Negative monitor origins are preserved. Captures are constrained to one display at a time. ScreenCaptureKit sourceRect is relative to its display in points; output pixels use the filter's pointPixelScale. All SnapKit windows are excluded from display capture. Window mode uses an independent window filter when the selected geometry matches a shareable window, with region capture as fallback after manual adjustment.
+
+Smart selection walks accessible parents with a bounded depth; it is deterministic structural detection, not visual object recognition. Borderless CapturePanel explicitly accepts keyboard focus. Manual adjustment locks selection until Space resumes detection.
+
+## Concurrency and resource limits
+
+UI and orchestration stay on the main actor. OCR, raster rendering, overlap analysis, PNG/JPEG encoding, and image file writes use detached tasks. History metadata/directory bookkeeping stays on the main actor; it is small but has not been profiled for very large history libraries. Thumbnail tasks use ImageIO downsampling. The editor ignores stale render results using a generation counter. Rendering is bounded to 100 megapixels per output allocation; scrolling also has frame/height limits. Multiple transient full-size images can coexist; the cap is not a strict process RSS ceiling. Rapid slider changes are coalesced behind one active render; stale results are discarded before the newest configuration is rendered.
+
+No timers poll the display or clipboard while idle. Preview dismissal uses a temporary task that pauses while hovered. Capture runs only on explicit action. History retention runs on startup, capture, history opening, and explicit cleanup; there is no periodic disk polling.
+
+## Trust and failure handling
+
+Screen Recording is checked before capture; missing permission opens explanations without repeatedly prompting. Requests occur only from the explicit permissions button. Accessibility denial preserves manual/window geometry fallback. No private API or Automation permission is used. Direct-to-app uses adapters selected by known bundle identifiers and safely falls back to clipboard/open; attachment is not asserted.
+
+History cleanup checks the exact owned parent directory and deletes only entries enumerated by the history service. Saved outputs are separate. Image export is flattened and originals stay untouched. Repository ignore rules exclude builds and fixtures. The runtime diagnostic flag writes only booleans, shortcut conflict names, and readiness timing, never screen or clipboard content.
+
+## Current architecture debt
+
+AppController is deliberately compact and owns output coordination; IntegrationManager supplies extensible bundle-identifier adapters. Preference decoding currently falls back to defaults when the stored schema is incompatible; versioned migration is needed before shipping schema changes. Editing is raster-command based; object selection/repositioning and unified undo for presentation changes are not implemented. Background bookmarks are unnecessary for this unsandboxed local build; a future sandboxed distribution would need security-scoped bookmarks. Local signing is supported; notarization and distribution are outside this development release.

@@ -1,0 +1,2 @@
+# SnapKit engineering rules
+Native offline macOS 15+ menu bar app. No telemetry, external AI, cloud services, accounts, or third party runtime dependencies. Keep branding in Brand and build metadata. Never commit screenshots, clipboard contents, signing secrets, credentials, or user data. Preserve originals; flatten edits; solid redaction must replace pixels. History cleanup is confined to owned history storage. No automatic message submission. Compile after changes and run deterministic tests. Document manual verification honestly. Never make the repository public.
