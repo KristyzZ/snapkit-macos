@@ -44,7 +44,8 @@ import SwiftUI
     {
       Task {
         await LiveScrollCheck.run(
-          controller: controller, reportURL: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
+          controller: controller, reportURL: URL(fileURLWithPath: CommandLine.arguments[flag + 1]),
+          manual: CommandLine.arguments.contains("--manual"))
       }
     }
     if let flag = CommandLine.arguments.firstIndex(of: "--verify-fixture-cancellation"),

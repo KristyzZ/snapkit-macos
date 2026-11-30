@@ -143,13 +143,12 @@ struct SettingsView: View {
       }.pickerStyle(.segmented)
     }
     Section("Scrolling Capture") {
-      Toggle("Scroll automatically", isOn: Binding(
-        get: { !store.value.manualScroll }, set: { store.value.manualScroll = !$0 }))
+      Toggle("Start with auto-scroll", isOn: $store.value.autoScroll)
       Stepper(
-        "Maximum frames: \(store.value.scrollFrames)", value: $store.value.scrollFrames,
+        "Auto-scroll limit: \(store.value.scrollFrames) frames", value: $store.value.scrollFrames,
         in: 5...150, step: 5)
       note(
-        "Automatic scrolling needs Accessibility access. Without it, or with this off, scroll yourself and SnapKit follows along. Press Done to finish."
+        "Scroll as far as you like, then press Done. Auto-scroll can also be switched on during a capture and needs Accessibility access."
       )
     }
   }

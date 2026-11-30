@@ -71,7 +71,7 @@ struct Preferences: Codable {
   var format = "png"
   var scrollFrames = 60
   var captureOnRelease = false
-  var manualScroll = false
+  var autoScroll = false
   var shortcuts: [String: UInt32] = [
     "Smart Capture": 18, "Region Capture": 19, "Window Capture": 20, "Fullscreen Capture": 21,
     "Repeat Last Area": 23, "Extract Text": 22, "History": 26, "Editor": 28,
@@ -107,7 +107,7 @@ extension Preferences {
     read(.format, &format)
     read(.scrollFrames, &scrollFrames)
     read(.captureOnRelease, &captureOnRelease)
-    read(.manualScroll, &manualScroll)
+    read(.autoScroll, &autoScroll)
     read(.shortcuts, &shortcuts)
     read(.shortcutModifiers, &shortcutModifiers)
     read(.workflows, &workflows)

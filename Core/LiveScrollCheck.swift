@@ -24,7 +24,7 @@ private final class CheckDocument: NSView {
 /// Developer-only: scrolls a synthetic window owned by SnapKit, with a sticky header, and compares
 /// the stitched result against the known document. Requires Screen Recording and Accessibility.
 @MainActor enum LiveScrollCheck {
-  static func run(controller: AppController, reportURL: URL) async {
+  static func run(controller: AppController, reportURL: URL, manual: Bool = false) async {
     var report: [String: Any] = [:]
     let folder = reportURL.deletingLastPathComponent()
     let window = NSWindow(
@@ -56,18 +56,35 @@ private final class CheckDocument: NSView {
       let rect = Coordinates.quartz(window.convertToScreen(content.frame))
       let first = try await controller.capture.capture(rect, in: target)
       let started = Date()
+      // The manual check scrolls part of the way, like a person would, and then presses Done.
+      let distance: CGFloat = 900
+      let person = Task {
+        guard manual else { return }
+        try await Task.sleep(for: .milliseconds(1500))
+        for offset in stride(from: CGFloat(60), through: distance, by: 60) {
+          document.scroll(CGPoint(x: 0, y: offset))
+          try await Task.sleep(for: .milliseconds(250))
+        }
+        try await Task.sleep(for: .milliseconds(900))
+        controller.stopScroll = true
+      }
+      defer { person.cancel() }
+      // A tiny frame limit shows that it applies only to automatic scrolling.
       let stitched = try await controller.scrolling(
-        rect: rect, first: first, manualOverride: false, frameLimit: 40, windowOverride: target)
+        rect: rect, first: first, manualOverride: manual, frameLimit: manual ? 3 : 40,
+        windowOverride: target)
       report["seconds"] = Date().timeIntervalSince(started)
       try Images.data(stitched).write(
         to: folder.appendingPathComponent("LiveScroll.png"), options: .atomic)
       let scale = Double(first.width) / 520
-      let expected = Int((60 + Double(document.frame.height)) * scale)
+      let expected = Int(
+        (manual ? 520 + Double(distance) : 60 + Double(document.frame.height)) * scale)
+      report["mode"] = manual ? "manual" : "automatic"
       report["width"] = stitched.width
       report["height"] = stitched.height
       report["expectedHeight"] = expected
       guard abs(stitched.height - expected) <= 2 else {
-        throw SnapError(message: "Stitched height differs from the document height.")
+        throw SnapError(message: "Stitched height differs from the scrolled height.")
       }
       report["status"] = "passed"
     } catch {

@@ -11,6 +11,13 @@ This is a development milestone, not full V1 acceptance. Results below come from
 - Not verified this round: scrolling in third-party apps (browsers, Preview), follow-along scrolling by hand, physical mouse use of the new overlay, Smart Capture element detection in other apps, multiple displays, Dark Mode appearance of the windows, global shortcuts.
 - The measurements and live results below describe 0.1.0 and have not been repeated.
 
+## Manual scrolling by default — 2026-11-30
+
+- `./Scripts/test.sh` passes 72 checks; the signed universal Release build succeeds.
+- `--verify-live-scroll --manual`: the synthetic view was scrolled 900 points programmatically, then finished. Output was exactly the viewport plus the scrolled distance (2840 px) despite a 3-frame automatic limit.
+- The automatic live check still produces 6280 px.
+- Not verified: scrolling by trackpad or mouse wheel in third-party apps.
+
 ## Environment
 
 - macOS 26.6.2, build 25G83; Apple Silicon arm64 host.

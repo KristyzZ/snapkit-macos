@@ -350,6 +350,9 @@ import AppKit
     check(
       result?.kind == .region && result?.rect.size == CGSize(width: 400, height: 350),
       "Return confirms the selection with its mode")
+    let automatic = Data(#"{"manualScroll":false}"#.utf8)
+    let upgraded = try JSONDecoder().decode(Preferences.self, from: automatic)
+    check(!upgraded.autoScroll, "scrolling capture starts manual, including after an upgrade")
     if CommandLine.arguments.contains("--fixture") {
       try Images.data(fixtureContext.makeImage()!).write(
         to: URL(fileURLWithPath: "build/tests/ScrollFixture.png"), options: .atomic)

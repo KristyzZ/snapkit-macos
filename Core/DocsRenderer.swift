@@ -70,10 +70,9 @@ import SwiftUI
       }
       let progress = ScrollProgress()
       progress.canAutomate = true
-      progress.automatic = true
       progress.frames = composer.frames
       progress.height = composer.height
-      progress.status = "Scrolling automatically…"
+      progress.status = "Capturing as you scroll. Press Done to finish."
       progress.thumbnail = Images.ns(try composer.image(scaledToWidth: 400))
       let region = CGRect(x: stage.minX + 230, y: stage.minY + 140, width: 560, height: 520)
       let reader = panel(region, level: level)

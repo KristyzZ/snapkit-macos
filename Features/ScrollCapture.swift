@@ -131,7 +131,7 @@ extension AppController {
     let progress = ScrollProgress()
     progress.canAutomate = AXIsProcessTrusted()
     progress.automatic =
-      progress.canAutomate && !(manualOverride ?? settings.value.manualScroll)
+      progress.canAutomate && !(manualOverride ?? !settings.value.autoScroll)
     stopScroll = false
     let panel = scrollPanel(progress, beside: rect)
     let outline = outlinePanel(around: rect)
@@ -220,9 +220,12 @@ extension AppController {
     var still = 0
     var failures = 0
     var warped = false
-    while composer.frames < limit && !finished {
+    var automaticFrames = 1
+    // Manual capture has no frame limit: it ends on Done, or at the maximum image height.
+    while !finished {
       try checkCancelled()
       if progress.automatic {
+        if automaticFrames >= limit { break }
         if !warped {
           CGWarpMouseCursorPosition(center)
           movedPointer = true
@@ -244,6 +247,7 @@ extension AppController {
         if finished { break }
         switch try await add(frame, expected: Int(step * scale)) {
         case .appended(let shift):
+          automaticFrames += 1
           still = 0
           failures = 0
           // Keep enough overlap even when an application scrolls further than requested.
@@ -268,7 +272,7 @@ extension AppController {
           if failures > 3 {
             progress.automatic = false
             progress.warning = true
-            progress.status = "Lost track. Scroll back up until capture resumes."
+            progress.status = "Lost track. Scroll back to where capture left off."
           } else {
             // Return to the last good position and retry with a smaller movement.
             try await postScroll(points: -step, at: center)
@@ -283,10 +287,10 @@ extension AppController {
           progress.warning = false
           progress.status =
             composer.frames == 1
-            ? "Scroll down slowly. Press Done when finished."
-            : "Capturing as you scroll. Press Done when finished."
+            ? "Scroll down as far as you like, then press Done."
+            : "Capturing as you scroll. Press Done to finish."
         }
-        try await Task.sleep(for: .milliseconds(140))
+        try await Task.sleep(for: .milliseconds(80))
         let frame = try await snapshot()
         if finished { break }
         switch try await add(frame, expected: nil) {
@@ -298,7 +302,7 @@ extension AppController {
           failures += 1
           if failures >= 4 {
             progress.warning = true
-            progress.status = "Lost track. Scroll back up until this message clears."
+            progress.status = "Lost track. Scroll back to where capture left off."
           }
         case .full: progress.stop = true
         }

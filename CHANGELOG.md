@@ -3,7 +3,7 @@
 ## 0.2.0 — 2026-11-30 (development)
 
 - New selection overlay: eight resize handles, size badge, crosshair, glass mode toolbar, Shift for square, Space to move while drawing, optional capture on release.
-- Rebuilt scrolling capture: pixel-exact matching that tolerates sticky headers, footers and sidebars; automatic or follow-along scrolling; live preview; end detection; automatic recovery.
+- Rebuilt scrolling capture: pixel-exact matching that tolerates sticky headers, footers and sidebars; manual scrolling by default with optional auto-scroll, no frame limit when scrolling by hand; live preview; end detection; automatic recovery.
 - Fixed Smart Capture asking Accessibility about SnapKit's own overlay instead of the app underneath.
 - Fixed a stored preference set being reset when a new setting was introduced.
 - Fixed selections shrinking when moved against a screen edge.
