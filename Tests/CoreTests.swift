@@ -533,6 +533,30 @@ import AppKit
       model.editingID == nil && flatPixels != whitePixels,
       "export includes text that was still being typed")
 
+    let suite = "SnapKitFonts." + UUID().uuidString
+    let fonts = UserDefaults(suiteName: suite)!
+    defer { fonts.removePersistentDomain(forName: suite) }
+    check(
+      Set(TextStyle.allCases.map { $0.font(24).fontName }).count == TextStyle.allCases.count,
+      "every text style has its own installed typeface")
+    let styled = EditorModel(image: white, defaults: fonts)
+    check(styled.textStyle == .rounded, "text starts in the rounded typeface")
+    styled.startText(at: CGPoint(x: 20, y: 40))
+    styled.type("Font")
+    styled.finishText()
+    let rounded = try pixels(await styled.flattened())
+    styled.select(styled.marks[0].id)
+    styled.setTextStyle(.serif)
+    let serif = try pixels(await styled.flattened())
+    check(
+      styled.marks[0].style == .serif && rounded != serif,
+      "changing the typeface restyles selected text")
+    styled.undo()
+    check(styled.marks[0].style == .rounded, "a typeface change can be undone")
+    check(
+      EditorModel(image: white, defaults: fonts).textStyle == .serif,
+      "the chosen typeface is remembered")
+
     // Annotations keep their place on the original when the picture is cropped.
     let redact = Mark(
       tool: .redact, start: CGPoint(x: 50, y: 50), end: CGPoint(x: 70, y: 70), text: "",
@@ -659,12 +683,129 @@ import AppKit
     check(
       CGImageSourceGetCount(source) == 15 && first.width == 800 && first.height == 400,
       "GIF export produces bounded frames")
+    try await trimChecks(root: root)
+    try desktopChecks()
     let long = root.appendingPathComponent("Long.mp4")
     try await video(long, size: CGSize(width: 64, height: 64), seconds: [0, 60], end: 61)
     do {
       try await GIFExporter.export(long, to: root.appendingPathComponent("Long.gif"))
       check(false, "overlong GIF refused")
     } catch { check(true, "GIF export refuses recordings over a minute") }
+  }
+
+  static func trimChecks(root: URL) async throws {
+    let duration = CMTime(seconds: 4, preferredTimescale: 600)
+    func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+    let middle = VideoTrimmer.range(start: time(1), end: time(3), duration: duration)
+    check(middle?.start == time(1) && middle?.duration == time(2), "trim keeps the chosen part")
+    check(
+      VideoTrimmer.range(start: .invalid, end: .invalid, duration: duration) == nil
+        && VideoTrimmer.range(start: time(2), end: time(2), duration: duration) == nil,
+      "trimming nothing or everything writes no file")
+    check(
+      VideoTrimmer.range(start: .invalid, end: time(3), duration: duration)?.start == .zero,
+      "either end can be trimmed alone")
+    let source = root.appendingPathComponent("Full.mp4")
+    try await video(
+      source, size: CGSize(width: 320, height: 240), seconds: [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5],
+      end: 4)
+    let original = try Data(contentsOf: source)
+    let output = root.appendingPathComponent("Full-trimmed.mp4")
+    try await VideoTrimmer.trim(source, to: output, range: middle!)
+    let kept = try await AVURLAsset(url: output).load(.duration).seconds
+    check(abs(kept - 2) < 0.1, "trimmed video has the chosen length")
+    let unchanged = try Data(contentsOf: source)
+    check(unchanged == original, "trimming preserves the original recording")
+  }
+
+  @MainActor static func desktopChecks() throws {
+    func solid(_ width: Int, _ height: Int, _ red: CGFloat, _ blue: CGFloat) throws -> CGImage {
+      let context = try ImageProcessor.context(width: width, height: height)
+      context.setFillColor(CGColor(srgbRed: red, green: 0, blue: blue, alpha: 1))
+      context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+      return context.makeImage()!
+    }
+    // A sharp 200 × 100 display with a smaller, lower one to its right.
+    let left = ScreenSnapshot(
+      image: try solid(400, 200, 1, 0), frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let right = ScreenSnapshot(
+      image: try solid(100, 60, 0, 1), frame: CGRect(x: 200, y: 40, width: 100, height: 60))
+    let desktop = FrozenDesktop(screens: [left, right])
+    let whole = desktop.crop(CGRect(x: 0, y: 0, width: 300, height: 100))!
+    check(whole.width == 600 && whole.height == 200, "both displays join at the sharper density")
+    let data = try pixels(whole)
+    let row = data.count / whole.height
+    func pixel(_ x: Int, _ y: Int) -> [UInt8] { Array(data[(y * row + x * 4)..<(y * row + x * 4 + 4)]) }
+    check(
+      pixel(100, 100)[0] > 200 && pixel(500, 150)[2] > 200 && pixel(500, 20)[3] == 0,
+      "each display lands in place and uncovered space stays clear")
+    let straddling = desktop.crop(CGRect(x: 150, y: 50, width: 100, height: 40))!
+    check(
+      straddling.width == 200 && straddling.height == 80, "an area can straddle two displays")
+    check(desktop.crop(CGRect(x: 600, y: 0, width: 10, height: 10)) == nil, "areas off every display are refused")
+
+    let screens: [(id: UInt32, frame: CGRect)] = [(1, left.frame), (2, right.frame)]
+    let wide = LastArea(
+      rect: CGRect(x: 150, y: 50, width: 100, height: 40), display: 1,
+      layout: screens.map(\.frame))
+    check(
+      wide.fits(screens) && !wide.fits([screens[0]]),
+      "repeating a wide area needs the same displays")
+    let old = try JSONDecoder().decode(
+      LastArea.self, from: Data(#"{"rect":[[10,10],[20,20]],"display":1}"#.utf8))
+    check(old.fits(screens), "previously saved areas still repeat")
+
+    // Two real selection views standing in for two side-by-side displays.
+    let main = NSScreen.screens[0]
+    let first = main.frame
+    let second = first.offsetBy(dx: first.width, dy: 0)
+    var result: CaptureSelection?
+    let pair = [first, second].map { frame in
+      SelectionView(
+        frame: CGRect(origin: .zero, size: frame.size), screen: main, kind: .region,
+        allowsModeChange: true, captureOnRelease: false, displays: [first, second],
+        ownFrame: frame
+      ) { result = $0 }
+    }
+    for view in pair {
+      view.becameActive = { active in pair.filter { $0 !== active }.forEach { $0.deactivate() } }
+      view.changed = { active in pair.filter { $0 !== active }.forEach { $0.mirror(active) } }
+    }
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
+      NSEvent.mouseEvent(
+        with: type, location: CGPoint(x: x, y: y), modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+    func key(_ code: UInt16) -> NSEvent {
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+        keyCode: code)!
+    }
+    let start = first.width - 100
+    pair[0].mouseDown(with: mouse(.leftMouseDown, start, 100))
+    pair[0].mouseDragged(with: mouse(.leftMouseDragged, first.width + 150, 300))
+    pair[0].mouseUp(with: mouse(.leftMouseUp, first.width + 150, 300))
+    check(
+      pair[0].selection == CGRect(x: start, y: 100, width: 250, height: 200),
+      "a drag continues onto the next display")
+    check(
+      pair[1].selection == CGRect(x: -100, y: 100, width: 250, height: 200),
+      "the next display shows its part of the selection")
+    // The far edge is now adjusted from the second display.
+    pair[1].mouseDown(with: mouse(.leftMouseDown, 150, 300))
+    pair[1].mouseDragged(with: mouse(.leftMouseDragged, 200, 350))
+    pair[1].mouseUp(with: mouse(.leftMouseUp, 200, 350))
+    check(
+      pair[0].selection == CGRect(x: start, y: 100, width: 300, height: 250),
+      "either display can adjust the shared selection")
+    pair[1].keyDown(with: key(36))
+    check(result?.rect.width == 300, "confirming returns the whole selection")
+    pair[0].keyDown(with: key(0))
+    pair[0].keyDown(with: key(36))
+    check(
+      result?.rect.size == CGSize(width: first.width * 2, height: first.height),
+      "A selects every display")
   }
 
   static func video(_ url: URL, size: CGSize, seconds: [Double], end: Double) async throws {

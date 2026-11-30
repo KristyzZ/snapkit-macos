@@ -65,10 +65,6 @@ extension AppController {
     panel.contentView = host
     return panel
   }
-  private func screen(for rect: CGRect) -> NSScreen? {
-    let area = Coordinates.quartz(rect)
-    return NSScreen.screens.first { $0.frame.intersects(area) } ?? NSScreen.main
-  }
   /// Counts down over the chosen area. Throws if Escape is pressed.
   func countdown(_ seconds: Int, over rect: CGRect) async throws {
     guard seconds > 0 else { return }
@@ -77,7 +73,13 @@ extension AppController {
     cancellation.start()
     let panel = hudPanel(CountdownView(model: model))
     panel.ignoresMouseEvents = true
-    let area = Coordinates.quartz(rect)
+    var area = Coordinates.quartz(rect)
+    // Across several displays, the middle may fall between them; use the one under the pointer.
+    if NSScreen.screens.filter({ $0.frame.intersects(area) }).count > 1,
+      let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+    {
+      area = screen.frame
+    }
     panel.setFrameOrigin(
       CGPoint(x: area.midX - panel.frame.width / 2, y: area.midY - panel.frame.height / 2))
     panel.orderFrontRegardless()

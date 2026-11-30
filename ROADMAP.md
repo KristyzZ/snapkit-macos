@@ -7,7 +7,7 @@ Status words distinguish code from acceptance: **tested** means direct evidence;
 | 0 Environment/project | Native Xcode project, Git main, private GitHub repository, documentation, local build | Debug and universal Release build succeed; native Settings observed. Repository visibility verified private. |
 | 1 Core utility | Menu bar, accessory lifecycle, region/window/display snapshots, destinations, persistent settings, configurable global shortcuts | Runtime reports status item, accessory policy, no default shortcut conflicts. Settings persistence and collision tests pass. Permissions repaired and both reported granted. Real independent-window capture, PNG decode, image clipboard and history insertion verified. Ordinary combined output workflow still pending. |
 | 2 Productivity | Local history, source metadata, repeat region, preview, naming, OCR, drag providers | Retention boundary, filename and local OCR tests pass. Native editor OCR and image clipboard-to-Preview verified; live history insertion and repeat-area invocation verified; preview/drag and full lifecycle acceptance pending. |
-| 3 Smart capture | Accessible UI parent traversal, window fallback, overlay, manual adjustment, nested candidates | Coordinate round trip tested; live Accessibility and mixed-DPI displays pending. Cross-display rectangles explicitly unsupported. |
+| 3 Smart capture | Accessible UI parent traversal, window fallback, overlay, manual adjustment, nested candidates | Coordinate round trip tested; live Accessibility and mixed-DPI displays pending. Rectangles across displays are supported for still captures; real multi-monitor testing pending. |
 | 4 Editor/presentation | Raster crop/resize, arrows/lines/rectangles/text/highlight/numbers, blur/pixelation/redaction, operation undo/redo, flattened copy/save/drag, backgrounds, custom presentation presets | Pixel redaction/export, resize/crop and presentation dimensions tested. Imported-image editing, redaction export pixels, undo/redo, styling and clipboard-to-Preview verified. Other tools/drag acceptance pending. Annotations are movable, resizable and editable. Partial: resize/presentation settings outside undo history. |
 | 5 Scrolling | Automatic/follow-along capture, sticky bar handling, live preview, end detection, recovery, cancellation | Synthetic pixel-exact tests and a live check on an owned window with a sticky header pass. Third-party apps and hand scrolling pending. |
 | 6 Automation | Validated workflow plan, configuration UI, custom filenames/folders/shortcuts, built-in styling, OCR, app dispatch | Planning order tests and UI inspection pass. ChatGPT/Discord use documented copy/open fallback. Partial: no verified automatic insertion; workflows do not include redaction commands. |
@@ -33,6 +33,10 @@ Status words distinguish code from acceptance: **tested** means direct evidence;
 ## Added in 0.3.0
 
 Frozen selection, magnifier, color picker, self-timer, pinned pictures, history text search, screen recording and GIF export are implemented and covered by deterministic tests and a live check on SnapKit-owned windows. Real-use acceptance is pending; see VERIFICATION.md. Audio recording is not implemented.
+
+## Added in 0.4.0
+
+Cross-display selection and capture, and recording trim, are implemented. Two physical displays have not been tested.
 
 ## Next acceptance steps
 

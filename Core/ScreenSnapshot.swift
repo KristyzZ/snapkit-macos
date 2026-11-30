@@ -41,4 +41,38 @@ struct FrozenDesktop {
   func screen(containing rect: CGRect) -> ScreenSnapshot? {
     screens.first { $0.frame.contains(rect) }
   }
+  func crop(_ rect: CGRect) -> CGImage? { DesktopImage.compose(rect, from: screens) }
+}
+/// Joins the parts of an area that lies across several displays.
+enum DesktopImage {
+  /// `rect` and the display frames are in Quartz global points. The sharpest display sets the
+  /// pixel density, and space that no display covers stays transparent.
+  static func compose(_ rect: CGRect, from screens: [ScreenSnapshot]) -> CGImage? {
+    if let single = screens.first(where: { $0.frame.contains(rect) }) { return single.crop(rect) }
+    let parts = screens.compactMap { screen -> (area: CGRect, screen: ScreenSnapshot)? in
+      let area = screen.frame.intersection(rect)
+      return area.isNull || area.isEmpty ? nil : (area, screen)
+    }
+    guard let first = parts.first, let scale = parts.map(\.screen.scale).max() else { return nil }
+    let width = Int((rect.width * scale).rounded())
+    let height = Int((rect.height * scale).rounded())
+    let space =
+      first.screen.image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+      ?? CGColorSpaceCreateDeviceRGB()
+    guard width > 0, height > 0, Double(width) * Double(height) <= 100_000_000,
+      let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    context.interpolationQuality = .high
+    for part in parts {
+      guard let image = part.screen.crop(part.area) else { return nil }
+      context.draw(
+        image,
+        in: CGRect(
+          x: (part.area.minX - rect.minX) * scale, y: (rect.maxY - part.area.maxY) * scale,
+          width: part.area.width * scale, height: part.area.height * scale))
+    }
+    return context.makeImage()
+  }
 }

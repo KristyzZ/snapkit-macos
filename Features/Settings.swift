@@ -133,6 +133,13 @@ struct SettingsView: View {
         ForEach(Preferences.delays, id: \.self) { Text($0 == 0 ? "Off" : "\($0) seconds").tag($0) }
       }
     }
+    Section("Multiple Displays") {
+      Picker("Fullscreen Capture includes", selection: $store.value.fullscreenAllDisplays) {
+        Text("All displays").tag(true)
+        Text("The display under the pointer").tag(false)
+      }
+      note("A selection can also be dragged across displays. Press A while selecting for all of them.")
+    }
     Section("Destination") {
       Picker("After capturing", selection: $store.value.save) {
         Text("Copy to clipboard").tag(false)

@@ -72,9 +72,12 @@ enum Coordinates {
         false, onScreenWindowsOnly: true)
     else { return desktop }
     for display in content.displays {
-      if let image = try? await capture(display.frame) {
-        desktop.screens.append(ScreenSnapshot(image: image, frame: display.frame))
+      // A partly frozen desktop would produce partly missing pictures, so freeze all or nothing.
+      guard let image = try? await capture(display.frame) else {
+        desktop.screens = []
+        break
       }
+      desktop.screens.append(ScreenSnapshot(image: image, frame: display.frame))
     }
     return desktop
   }
@@ -228,30 +231,40 @@ enum Coordinates {
     }
   }
 
+  /// Captures an area of the desktop, which may lie across several displays.
   func capture(_ rect: CGRect) async throws -> CGImage {
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)
-    guard
-      let display = content.displays.max(by: {
-        $0.frame.intersection(rect).area < $1.frame.intersection(rect).area
-      }), display.frame.intersects(rect)
-    else { throw SnapError(message: "The selected display is no longer connected.") }
-    guard display.frame.contains(rect) else {
-      throw SnapError(
-        message: "Select an area within one display. Cross-display regions are not supported yet.")
+    let displays = content.displays.filter {
+      let overlap = $0.frame.intersection(rect)
+      return !overlap.isNull && !overlap.isEmpty
+    }
+    guard !displays.isEmpty else {
+      throw SnapError(message: "The selected display is no longer connected.")
     }
     let excluded = content.applications.filter {
       $0.processID == ProcessInfo.processInfo.processIdentifier
     }
-    let filter = SCContentFilter(
-      display: display, excludingApplications: excluded, exceptingWindows: [])
-    let config = SCStreamConfiguration()
-    config.showsCursor = false
-    config.sourceRect = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-    let scale = CGFloat(filter.pointPixelScale)
-    config.width = Int(rect.width * scale)
-    config.height = Int(rect.height * scale)
-    return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    var parts: [ScreenSnapshot] = []
+    for display in displays {
+      let area = display.frame.intersection(rect)
+      let filter = SCContentFilter(
+        display: display, excludingApplications: excluded, exceptingWindows: [])
+      let config = SCStreamConfiguration()
+      config.showsCursor = false
+      config.sourceRect = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+      let scale = CGFloat(filter.pointPixelScale)
+      config.width = Int(area.width * scale)
+      config.height = Int(area.height * scale)
+      let image = try await SCScreenshotManager.captureImage(
+        contentFilter: filter, configuration: config)
+      if area == rect { return image }
+      parts.append(ScreenSnapshot(image: image, frame: area))
+    }
+    guard let joined = DesktopImage.compose(rect, from: parts) else {
+      throw SnapError(message: "Cannot join the selected displays into one picture.")
+    }
+    return joined
   }
 }
 extension CGRect { var area: CGFloat { isNull ? 0 : width * height } }

@@ -136,7 +136,8 @@ import SwiftUI
       preview.orderOut(nil)
 
       // Editor with annotations and a styled background.
-      let editor = EditorModel(image: try image(DemoChartCard(), width: 780))
+      let editor = EditorModel(
+        image: try image(DemoChartCard(), width: 780), defaults: defaults)
       let w = Double(editor.original.width)
       let h = Double(editor.original.height)
       editor.add(start: CGPoint(x: w * 0.62, y: h * 0.19), end: CGPoint(x: w * 0.72, y: h * 0.36))

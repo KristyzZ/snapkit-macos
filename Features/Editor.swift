@@ -217,6 +217,26 @@ struct EditorView: View {
     }
   }
   @ViewBuilder var textControls: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 4) {
+        ForEach(TextStyle.allCases) { style in
+          Button {
+            model.setTextStyle(style)
+          } label: {
+            Text("Ag").font(Font(style.font(16) as CTFont))
+              .frame(maxWidth: .infinity, minHeight: 30)
+              .background(
+                model.textStyle == style ? Color.accentColor : .primary.opacity(0.06),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+              )
+              .foregroundStyle(model.textStyle == style ? Color.white : .primary)
+              .contentShape(Rectangle())
+          }.buttonStyle(.plain).help(style.rawValue).accessibilityLabel("\(style.rawValue) font")
+            .accessibilityAddTraits(model.textStyle == style ? .isSelected : [])
+        }
+      }
+      Text(model.textStyle.rawValue).font(.caption).foregroundStyle(.secondary)
+    }
     LabeledContent("Size") {
       HStack(spacing: 6) {
         Slider(
@@ -237,7 +257,7 @@ struct EditorView: View {
     ZStack {
       RoundedRectangle(cornerRadius: 8).fill(Color(white: model.color == .black ? 0.9 : 0.35))
       Text("Aa Text")
-        .font(.system(size: model.textSize * model.displayScale, weight: .semibold))
+        .font(Font(model.textStyle.font(model.textSize * model.displayScale) as CTFont))
         .foregroundStyle(Color(nsColor: model.color.color)).fixedSize()
     }
     .frame(height: min(130, max(44, model.textSize * model.displayScale * 1.5)))

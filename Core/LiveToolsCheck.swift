@@ -117,6 +117,7 @@ import SwiftUI
       let sample = try DocsRenderer.image(DemoChartCard(), width: 780)
       try await editor(controller, sample, directory)
       try await selection(controller, directory)
+      try await displays(controller)
       try await extras(controller, sample, directory)
       try await recording(controller, directory)
     } catch { failures.append(error.localizedDescription) }
@@ -135,7 +136,16 @@ import SwiftUI
   private static func editor(_ controller: AppController, _ sample: CGImage, _ directory: URL)
     async throws
   {
-    let model = EditorModel(image: sample)
+    // An empty store keeps the user's typeface choice out of the check.
+    let model = EditorModel(
+      image: sample, defaults: UserDefaults(suiteName: "SnapKitCheck.fonts") ?? .standard)
+    let specimens = TextStyle.allCases.enumerated().map { index, style in
+      Mark(
+        tool: .text, start: CGPoint(x: 120 + (index % 2) * 700, y: 170 + (index / 2) * 150),
+        end: .zero, text: "\(style.rawValue) text 123", strength: 72, number: 0, style: style)
+    }
+    try Images.data(ImageProcessor.render(sample, marks: specimens)).write(
+      to: directory.appendingPathComponent("fonts.png"))
     model.tool = .text
     model.textSize = 72
     controller.window(
@@ -320,6 +330,59 @@ import SwiftUI
       await snapshot(panel, directory, "recording-result")
       panel.orderOut(nil)
     }
+    try await trimming(controller, movie, directory)
+  }
+
+  private static func trimming(_ controller: AppController, _ movie: URL, _ directory: URL)
+    async throws
+  {
+    guard let model = controller.trim(movie),
+      let window = controller.windows["trim-" + movie.path]
+    else { throw SnapError(message: "No trim window.") }
+    await pause(2000)
+    expect(model.trimming, "the trim bar opens with the video")
+    await snapshot(window, directory, "trim")
+    // Choose a part as the handles would, then confirm with the keyboard.
+    model.player.currentItem?.reversePlaybackEndTime = CMTime(seconds: 0.5, preferredTimescale: 600)
+    model.player.currentItem?.forwardPlaybackEndTime = CMTime(seconds: 2, preferredTimescale: 600)
+    await key(36, "\r", in: window)
+    await pause(1500)
+    let trimmed = movie.deletingLastPathComponent().appendingPathComponent(
+      movie.deletingPathExtension().lastPathComponent + "-trimmed.mp4")
+    results["trimConfirmedByKeyboard"] = FileManager.default.fileExists(atPath: trimmed.path)
+    if !FileManager.default.fileExists(atPath: trimmed.path) {
+      model.player.currentItem?.reversePlaybackEndTime = CMTime(
+        seconds: 0.5, preferredTimescale: 600)
+      model.player.currentItem?.forwardPlaybackEndTime = CMTime(seconds: 2, preferredTimescale: 600)
+      await model.save()
+      await pause(800)
+    }
+    let length = try await AVURLAsset(url: trimmed).load(.duration).seconds
+    results["trimmedSeconds"] = length
+    expect(abs(length - 1.5) < 0.15, "a recording is trimmed to the chosen part")
+    expect(FileManager.default.fileExists(atPath: movie.path), "the original recording remains")
+    await pause(700)
+    if let panel = controller.recordingPanel {
+      await snapshot(panel, directory, "trim-result")
+      panel.orderOut(nil)
+    }
+    controller.windows["trim-" + movie.path]?.close()
+  }
+
+  /// Reads the display without saving anything, to check sizes of joined captures.
+  private static func displays(_ controller: AppController) async throws {
+    results["displayCount"] = NSScreen.screens.count
+    let area = controller.fullscreenArea()
+    let whole = try await controller.capture.capture(area)
+    let scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 1
+    expect(
+      abs(CGFloat(whole.width) - area.width * scale) < 2
+        && abs(CGFloat(whole.height) - area.height * scale) < 2,
+      "fullscreen covers every display")
+    // Reaching past a display's edge takes the same joining path as spanning two displays.
+    let past = try await controller.capture.capture(
+      CGRect(x: area.maxX - 100, y: area.minY, width: 200, height: 100))
+    expect(abs(CGFloat(past.width) - 200 * scale) < 2, "areas across an edge keep their size")
   }
 }
 private struct MovingSample: View {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30 (development)
+
+- Selections can be dragged across displays and adjusted from any of them; A selects all.
+- Fullscreen Capture includes every display by default, with a setting for the old behavior.
+- Text and number annotations use a rounded typeface, with Modern, Serif, Handwritten and Mono to choose from.
+- Recordings can be trimmed with the macOS trim bar. The original file is kept.
+
 ## 0.3.0 — 2026-11-30 (development)
 
 - Text is typed directly on the picture, previews its size before placing, and stays editable.

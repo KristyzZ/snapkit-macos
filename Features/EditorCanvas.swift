@@ -77,8 +77,10 @@ struct EditorCanvas: View {
   }
   /// Where new text starts so that its first line is centred on the pointer.
   private func textOrigin(_ point: CGPoint) -> CGPoint {
-    let line = Mark.font(model.textSize).boundingRectForFont.height
-    return CGPoint(x: point.x, y: point.y - min(line, model.textSize * 1.2) / 2)
+    let line = ("Text" as NSString).size(
+      withAttributes: [.font: model.textStyle.font(model.textSize)]
+    ).height
+    return CGPoint(x: point.x, y: point.y - line / 2)
   }
   private func cursor(at point: CGPoint, scale: CGFloat) -> NSCursor {
     guard model.annotatable else { return .arrow }
@@ -200,7 +202,7 @@ struct EditorCanvas: View {
           width: max(box.width * scale, mark.strength * scale) + 24,
           height: box.height * scale + 2)
         InlineTextEditor(
-          text: mark.text, font: Mark.font(mark.strength * scale), color: mark.color.color,
+          text: mark.text, font: mark.style.font(mark.strength * scale), color: mark.color.color,
           changed: model.type, finished: model.finishText
         )
         .id(mark.id)
@@ -219,7 +221,7 @@ struct EditorCanvas: View {
     if model.tool == .text {
       let origin = viewPoint(textOrigin(imagePoint(point, scale)), scale)
       Text("Text")
-        .font(.system(size: model.textSize * scale, weight: .semibold))
+        .font(Font(model.textStyle.font(model.textSize * scale) as CTFont))
         .foregroundStyle(Color(nsColor: model.color.color).opacity(0.55))
         .fixedSize().offset(x: origin.x, y: origin.y).allowsHitTesting(false)
     } else if model.tool == .number {
