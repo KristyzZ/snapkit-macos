@@ -13,6 +13,7 @@ enum CaptureKind: String, CaseIterable, Codable, Identifiable {
   case scrolling = "Scrolling Capture"
   case repeatArea = "Repeat Last Area"
   case text = "Extract Text"
+  case record = "Screen Recording"
   var id: String { rawValue }
   var symbol: String {
     switch self {
@@ -23,6 +24,7 @@ enum CaptureKind: String, CaseIterable, Codable, Identifiable {
     case .scrolling: "arrow.up.and.down.square"
     case .repeatArea: "arrow.clockwise.square"
     case .text: "text.viewfinder"
+    case .record: "record.circle"
     }
   }
   var shortName: String {
@@ -34,10 +36,13 @@ enum CaptureKind: String, CaseIterable, Codable, Identifiable {
     case .scrolling: "Scroll"
     case .repeatArea: "Repeat"
     case .text: "Text"
+    case .record: "Record"
     }
   }
   /// Modes that can be chosen from the selection toolbar.
-  static let selectable: [CaptureKind] = [.smart, .region, .window, .scrolling, .text]
+  static let selectable: [CaptureKind] = [.smart, .region, .window, .scrolling, .text, .record]
+  /// Modes that produce a picture, and so can be used in workflows.
+  static let stills = allCases.filter { $0 != .record }
 }
 struct Workflow: Codable, Identifiable {
   var id = UUID()
@@ -72,10 +77,18 @@ struct Preferences: Codable {
   var scrollFrames = 60
   var captureOnRelease = false
   var autoScroll = false
+  var freezeScreen = true
+  var magnifier = true
+  /// Self-timer in seconds. Zero captures immediately.
+  var captureDelay = 0
+  var searchableHistory = true
+  var version = Preferences.currentVersion
+  static let currentVersion = 2
+  static let delays = [0, 3, 5, 10]
   var shortcuts: [String: UInt32] = [
     "Smart Capture": 18, "Region Capture": 19, "Window Capture": 20, "Fullscreen Capture": 21,
     "Repeat Last Area": 23, "Extract Text": 22, "History": 26, "Editor": 28,
-    "Toggle Destination": 25, "Scrolling Capture": 29,
+    "Toggle Destination": 25, "Scrolling Capture": 29, "Screen Recording": 15,
   ]
   var shortcutModifiers: [String: UInt32] = [:]
   var workflows: [Workflow] = [
@@ -111,6 +124,18 @@ extension Preferences {
     read(.shortcuts, &shortcuts)
     read(.shortcutModifiers, &shortcutModifiers)
     read(.workflows, &workflows)
+    read(.freezeScreen, &freezeScreen)
+    read(.magnifier, &magnifier)
+    read(.captureDelay, &captureDelay)
+    read(.searchableHistory, &searchableHistory)
+    // Recording arrived in version 2. Give it its shortcut unless that key is already taken.
+    let stored = (try? box.decodeIfPresent(Int.self, forKey: .version)) ?? 1
+    if stored < 2, let key = Preferences().shortcuts["Screen Recording"],
+      shortcuts["Screen Recording"] == nil, !shortcuts.values.contains(key),
+      (try? box.decodeIfPresent([String: UInt32].self, forKey: .shortcuts)) != nil
+    {
+      shortcuts["Screen Recording"] = key
+    }
   }
 }
 @MainActor final class SettingsStore: ObservableObject {

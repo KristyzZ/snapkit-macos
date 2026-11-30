@@ -12,6 +12,11 @@ SwiftUI supplies Settings, history, preview, and editor UI. AppKit owns the appl
 - `Core/Shortcuts.swift`: Carbon RegisterEventHotKey bindings. No event tap or Accessibility is required for global shortcuts. Native registration reports conflicts; it cannot enumerate all app-local key equivalents.
 - `Core/ImageProcessing.swift`: original-preserving raster edits and high-resolution presentation rendering. Secure redaction replaces pixels before encoding. Core Image blur/pixelation and Core Graphics shapes flatten to CGImage.
 - `Core/Scrolling.swift`: alignment on full-height grayscale frames. Static header/footer rows and unchanging columns are excluded; blank rows are not scored; ambiguous offsets are refused unless the expected scroll distance singles one out. `ScrollComposer` tests both directions, appends strips when the page advances, trims them when it moves back, and keeps sticky bars once.
+- `Core/Annotations.swift`: hit testing, handles, moving and resizing in original image pixels.
+- `Core/ScreenSnapshot.swift`: in-memory frozen displays used for selection, the magnifier and color copy.
+- `Core/ScreenRecorder.swift`, `Core/GIFExporter.swift`: ScreenCaptureKit recording straight to MP4, and bounded GIF conversion.
+- `Features/EditorModel.swift`, `Features/EditorCanvas.swift`: editable annotation objects with snapshot undo, direct manipulation and inline text entry. The inline editor replaces the rendered mark while typing.
+- `Features/Countdown.swift`, `Features/PinnedImage.swift`, `Features/Recording.swift`: self-timer and notices, pinned pictures, recording controls and result panel.
 - `Core/ScrollFrameSource.swift`: ScreenCaptureKit stream of the scrolling region with a small, evenly thinned in-memory backlog.
 - `Features/ScrollCapture.swift`: automatic and follow-along capture loop, live preview panel and region outline.
 - `Core/DocsRenderer.swift`, `Core/LiveScrollCheck.swift`: developer launch flags that use only SnapKit-owned synthetic windows.
@@ -37,4 +42,4 @@ History cleanup checks the exact owned parent directory, UUID filename, regular-
 
 ## Current architecture debt
 
-AppController is deliberately compact and owns output coordination; IntegrationManager supplies extensible bundle-identifier adapters. Preference decoding currently falls back to defaults when the stored schema is incompatible; versioned migration is needed before shipping schema changes. Editing is raster-command based; object selection/repositioning and unified undo for presentation changes are not implemented. Background bookmarks are unnecessary for this unsandboxed local build; a future sandboxed distribution would need security-scoped bookmarks. Local signing is supported; notarization and distribution are outside this development release.
+AppController is deliberately compact and owns output coordination; IntegrationManager supplies extensible bundle-identifier adapters. Preference decoding currently falls back to defaults when the stored schema is incompatible; versioned migration is needed before shipping schema changes. Annotations are editable while the editor is open but are not saved as a project; presentation and resize settings remain outside undo history. Annotation edits re-render the full image, which is coalesced but not incremental. Background bookmarks are unnecessary for this unsandboxed local build; a future sandboxed distribution would need security-scoped bookmarks. Local signing is supported; notarization and distribution are outside this development release.

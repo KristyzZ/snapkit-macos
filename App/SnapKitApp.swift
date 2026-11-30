@@ -37,6 +37,13 @@ import SwiftUI
       Task { await DocsRenderer.run(directory: directory) }
       return
     }
+    if let flag = CommandLine.arguments.firstIndex(of: "--verify-tools"),
+      CommandLine.arguments.count > flag + 1
+    {
+      let directory = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
+      Task { await LiveToolsCheck.run(directory: directory) }
+      return
+    }
     controller = AppController()
     controller.start()
     if let flag = CommandLine.arguments.firstIndex(of: "--verify-live-scroll"),
@@ -106,6 +113,16 @@ import SwiftUI
         try? data.write(to: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
       }
     }
+  }
+  /// A running recording is finished and saved before quitting.
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard let controller, controller.recording != nil else { return .terminateNow }
+    Task {
+      await controller.stopRecording()
+      while controller.recording != nil { try? await Task.sleep(for: .milliseconds(100)) }
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {

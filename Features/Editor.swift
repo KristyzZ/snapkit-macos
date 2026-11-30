@@ -1,82 +1,10 @@
 import AppKit
 import SwiftUI
 
-@MainActor final class EditorModel: ObservableObject {
-  let original: CGImage
-  @Published var image: CGImage
-  @Published var tool: EditTool = .arrow
-  @Published var color: AnnotationColor = .red
-  @Published var text = "Annotation"
-  @Published var strength = 20.0
-  @Published var style = BeautyStyle()
-  @Published var resizeWidth: Double
-  @Published var marks: [Mark] = []
-  @Published var redoMarks: [Mark] = []
-  @Published var rendering = false
-  @Published var error = ""
-  private var generation = 0
-  init(image: CGImage) {
-    original = image
-    self.image = image
-    resizeWidth = Double(image.width)
-  }
-  /// Annotations use original pixel coordinates, so styling and resizing come afterwards.
-  var annotatable: Bool { !style.enabled && resizeWidth == Double(original.width) }
-  func add(start: CGPoint, end: CGPoint) {
-    marks.append(
-      Mark(
-        tool: tool, start: start, end: end, text: text, strength: strength,
-        number: marks.filter { $0.tool == .number }.count + 1, color: color))
-    redoMarks = []
-    update()
-  }
-  func undo() {
-    if let last = marks.popLast() {
-      redoMarks.append(last)
-      update()
-    }
-  }
-  func redo() {
-    if let last = redoMarks.popLast() {
-      marks.append(last)
-      update()
-    }
-  }
-  func update() {
-    generation += 1
-    guard !rendering else { return }
-    rendering = true
-    Task {
-      while true {
-        let version = generation
-        let original = original
-        let marks = marks
-        let style = style
-        let width = Int(resizeWidth)
-        do {
-          let output = try await Task.detached(priority: .userInitiated) {
-            let edited = try ImageProcessor.render(original, marks: marks, width: width)
-            return style.enabled ? try ImageProcessor.beauty(edited, style: style) : edited
-          }.value
-          if version == generation {
-            image = output
-            error = ""
-            break
-          }
-        } catch {
-          if version == generation {
-            self.error = error.localizedDescription
-            break
-          }
-        }
-      }
-      rendering = false
-    }
-  }
-}
 extension EditTool {
   var symbol: String {
     switch self {
+    case .select: "cursorarrow"
     case .crop: "crop"
     case .arrow: "arrow.up.right"
     case .rectangle: "rectangle"
@@ -127,7 +55,7 @@ struct DragPreview: View {
         context.stroke(Path(rect), with: .color(.black.opacity(0.5)), lineWidth: 2)
         context.stroke(
           Path(rect), with: .color(.white), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-      case .text, .number: break
+      case .select, .text, .number: break
       }
     }
     .allowsHitTesting(false)
@@ -136,8 +64,6 @@ struct DragPreview: View {
 struct EditorView: View {
   let controller: AppController
   @ObservedObject var model: EditorModel
-  @State var start: CGPoint?
-  @State var end: CGPoint?
   @State var copied = false
   @State var presetName = "My Preset"
   @AppStorage("beautyPresets") var presetData = Data()
@@ -149,7 +75,7 @@ struct EditorView: View {
       toolbar
       Divider()
       HStack(spacing: 0) {
-        canvas
+        EditorCanvas(model: model)
         Divider()
         inspector.frame(width: 290)
       }
@@ -161,25 +87,40 @@ struct EditorView: View {
         Text("Original preserved. Export is flattened.")
       }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.vertical, 7)
     }
-    .frame(minWidth: 940, minHeight: 560)
-    .onChange(of: model.style) { _, _ in model.update() }
+    .frame(minWidth: 980, minHeight: 560)
+    .onChange(of: model.style) { _, style in
+      if style.enabled {
+        model.finishText()
+        model.select(nil)
+      }
+      model.update()
+    }
     .onChange(of: model.image) { _, _ in copied = false }
+  }
+  /// Shortcuts pause while text is typed, so that ⌘C and ⌘Z edit the words.
+  func shortcut(_ key: KeyEquivalent, _ modifiers: EventModifiers = .command) -> KeyboardShortcut? {
+    model.editingID == nil ? KeyboardShortcut(key, modifiers: modifiers) : nil
+  }
+  func export(_ action: @escaping (CGImage) -> Void) {
+    Task { action(await model.flattened()) }
   }
   var toolbar: some View {
     HStack(spacing: 6) {
       Button(action: model.undo) { Image(systemName: "arrow.uturn.backward") }
-        .help("Undo (⌘Z)").keyboardShortcut("z").disabled(model.marks.isEmpty)
+        .help("Undo (⌘Z)").keyboardShortcut(shortcut("z")).disabled(!model.canUndo)
       Button(action: model.redo) { Image(systemName: "arrow.uturn.forward") }
-        .help("Redo (⇧⌘Z)").keyboardShortcut("z", modifiers: [.command, .shift])
-        .disabled(model.redoMarks.isEmpty)
+        .help("Redo (⇧⌘Z)").keyboardShortcut(shortcut("z", [.command, .shift]))
+        .disabled(!model.canRedo)
       Spacer(minLength: 8)
       HStack(spacing: 2) {
         ForEach(EditTool.allCases) { tool in
           Button {
+            model.finishText()
+            if tool != .select { model.select(nil) }
             model.tool = tool
           } label: {
             Image(systemName: tool.symbol).font(.system(size: 14))
-              .frame(width: 32, height: 28)
+              .frame(width: 30, height: 28)
               .background(
                 model.tool == tool ? Color.accentColor : .clear,
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -194,99 +135,30 @@ struct EditorView: View {
       Spacer(minLength: 8)
       if model.rendering { ProgressView().controlSize(.small) }
       Button {
-        controller.extract(model.image)
+        export { controller.extract($0) }
       } label: {
         Image(systemName: "text.viewfinder")
       }.help("Extract Text")
-      Image(systemName: "hand.draw").frame(width: 28).help("Drag the image to another app")
+      Button {
+        export { controller.pin($0) }
+      } label: {
+        Image(systemName: "pin")
+      }.help("Pin on top of other windows")
+      Image(systemName: "hand.draw").frame(width: 24).help("Drag the image to another app")
         .onDrag { imageProvider(model.image) }
-      Button("Save…") { controller.saveAs(model.image) }.keyboardShortcut("s")
-        .disabled(model.rendering)
+      Button("Save…") { export { controller.saveAs($0) } }.keyboardShortcut(shortcut("s"))
       Button(copied ? "Copied" : "Copy") {
-        Images.copy(model.image)
-        copied = true
-      }.keyboardShortcut("c").buttonStyle(.borderedProminent).disabled(model.rendering)
+        export {
+          Images.copy($0)
+          copied = true
+        }
+      }.keyboardShortcut(shortcut("c")).buttonStyle(.borderedProminent)
     }
     .controlSize(.large).padding(.horizontal, 14).padding(.vertical, 10)
   }
-  var canvas: some View {
-    GeometryReader { geo in
-      let scale = min(
-        1,
-        min(
-          (geo.size.width - 64) / CGFloat(model.image.width),
-          (geo.size.height - 64) / CGFloat(model.image.height)))
-      let size = CGSize(
-        width: max(1, CGFloat(model.image.width) * scale),
-        height: max(1, CGFloat(model.image.height) * scale))
-      Image(nsImage: Images.ns(model.image)).resizable().interpolation(.high)
-        .frame(width: size.width, height: size.height)
-        .shadow(color: .black.opacity(0.28), radius: 16, y: 6)
-        .overlay {
-          if let start, let end, model.annotatable {
-            DragPreview(
-              tool: model.tool, color: Color(nsColor: model.color.color), start: start, end: end)
-          }
-        }
-        .gesture(
-          DragGesture(minimumDistance: 0).onChanged { value in
-            start = value.startLocation
-            end = value.location
-          }.onEnded { value in
-            defer {
-              start = nil
-              end = nil
-            }
-            guard model.annotatable, !model.rendering, scale > 0 else { return }
-            model.add(
-              start: CGPoint(x: value.startLocation.x / scale, y: value.startLocation.y / scale),
-              end: CGPoint(x: value.location.x / scale, y: value.location.y / scale))
-          }
-        )
-        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-    }
-    .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
-    .background(Color.primary.opacity(0.07))
-  }
   var inspector: some View {
     Form {
-      Section(model.tool.rawValue) {
-        if !model.annotatable {
-          Text("Turn off Beautify and reset the width to keep annotating.")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        if model.tool.usesColor {
-          HStack(spacing: 8) {
-            ForEach(AnnotationColor.allCases) { color in
-              Button {
-                model.color = color
-              } label: {
-                Circle().fill(Color(nsColor: color.color)).frame(width: 18, height: 18)
-                  .overlay(Circle().strokeBorder(.primary.opacity(0.2)))
-                  .padding(3)
-                  .overlay(
-                    Circle().strokeBorder(
-                      model.color == color ? Color.accentColor : .clear, lineWidth: 2))
-              }.buttonStyle(.plain).help(color.rawValue.capitalized)
-                .accessibilityLabel(color.rawValue.capitalized)
-            }
-          }
-        }
-        if model.tool == .text { TextField("Text", text: $model.text) }
-        if [.blur, .pixelate, .text].contains(model.tool) {
-          Slider(value: $model.strength, in: 4...80) {
-            Text(model.tool == .text ? "Size" : "Strength")
-          }
-        }
-        if model.tool == .redact {
-          Text("Solid redaction replaces pixels in the exported image.").font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        if model.tool == .blur || model.tool == .pixelate {
-          Text("Blur and pixelation are not secure removal. Use solid redaction for secrets.")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-      }
+      Section(subject.rawValue) { toolControls }
       Section("Background") {
         Toggle("Beautify", isOn: $model.style.enabled)
         if model.style.enabled { beautifyControls }
@@ -305,7 +177,84 @@ struct EditorView: View {
       if model.style.enabled { presetControls }
     }.formStyle(.grouped)
   }
+  /// The controls describe the selected annotation, or else the next one to be drawn.
+  var subject: EditTool { model.selected?.tool ?? model.tool }
+  @ViewBuilder var toolControls: some View {
+    if !model.annotatable {
+      note("Turn off Beautify and reset the width to keep annotating.")
+    }
+    if subject.usesColor {
+      HStack(spacing: 8) {
+        ForEach(AnnotationColor.allCases) { color in
+          Button {
+            model.setColor(color)
+          } label: {
+            Circle().fill(Color(nsColor: color.color)).frame(width: 18, height: 18)
+              .overlay(Circle().strokeBorder(.primary.opacity(0.2)))
+              .padding(3)
+              .overlay(
+                Circle().strokeBorder(
+                  model.color == color ? Color.accentColor : .clear, lineWidth: 2))
+          }.buttonStyle(.plain).help(color.rawValue.capitalized)
+            .accessibilityLabel(color.rawValue.capitalized)
+        }
+      }
+    }
+    if subject == .text { textControls }
+    if subject == .blur || subject == .pixelate {
+      Slider(
+        value: Binding(get: { model.strength }, set: { model.setStrength($0) }), in: 4...80,
+        onEditingChanged: sliding
+      ) { Text("Strength") }
+      note("Blur and pixelation are not secure removal. Use solid redaction for secrets.")
+    }
+    if subject == .redact { note("Solid redaction replaces pixels in the exported image.") }
+    if model.selected != nil {
+      Button("Delete Annotation", role: .destructive) { model.deleteSelected() }
+      note("Drag to move, or drag a dot to resize. ⌫ deletes.")
+    } else if model.tool == .select {
+      note("Click an annotation to move, resize or delete it.")
+    }
+  }
+  @ViewBuilder var textControls: some View {
+    LabeledContent("Size") {
+      HStack(spacing: 6) {
+        Slider(
+          value: Binding(get: { min(200, model.textSize) }, set: { model.setTextSize($0) }),
+          in: 8...200, onEditingChanged: sliding
+        ).frame(width: 100).labelsHidden().accessibilityLabel("Text size")
+        TextField(
+          "Size", value: Binding(get: { model.textSize }, set: { model.setTextSize($0) }),
+          format: .number
+        ).labelsHidden().frame(width: 44).multilineTextAlignment(.trailing)
+        Stepper(
+          "Size", value: Binding(get: { model.textSize }, set: { model.setTextSize($0) }),
+          in: Mark.textSizes, step: 2
+        ).labelsHidden()
+      }
+    }
+    // Shown at the same scale as the picture.
+    ZStack {
+      RoundedRectangle(cornerRadius: 8).fill(Color(white: model.color == .black ? 0.9 : 0.35))
+      Text("Aa Text")
+        .font(.system(size: model.textSize * model.displayScale, weight: .semibold))
+        .foregroundStyle(Color(nsColor: model.color.color)).fixedSize()
+    }
+    .frame(height: min(130, max(44, model.textSize * model.displayScale * 1.5)))
+    .clipShape(RoundedRectangle(cornerRadius: 8))
+    .accessibilityLabel("Text size preview")
+    note("Click the picture to type. Return finishes, ⇧Return adds a line. Click text to edit it.")
+  }
+  func sliding(_ active: Bool) {
+    if active { model.begin() } else if model.editingID == nil { model.commit() }
+  }
+  func note(_ text: String) -> some View {
+    Text(text).font(.caption).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+  }
   func applyResize() {
+    model.finishText()
+    model.select(nil)
     model.resizeWidth = min(16000, max(16, model.resizeWidth))
     model.update()
   }

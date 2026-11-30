@@ -22,6 +22,8 @@ import SwiftUI
         settings: settings, history: HistoryService(directory: temporary))
       NSApp.appearance = NSAppearance(named: .aqua)
       guard let screen = NSScreen.main else { throw SnapError(message: "No display.") }
+      // Keep the real pointer from adding hover effects to the pictures.
+      CGWarpMouseCursorPosition(CGPoint(x: 2, y: Coordinates.top - 2))
       let stage = CGRect(
         x: screen.frame.midX - 640, y: screen.frame.midY - 400, width: 1280, height: 800)
 
@@ -57,6 +59,35 @@ import SwiftUI
         try await shoot([backdrop, overlay], stage, screen, directory, name)
         overlay.orderOut(nil)
       }
+
+      // Magnifier, over a synthetic frozen copy of the backdrop.
+      let desktopImage = try image(
+        DemoDesktop().frame(width: screen.frame.width, height: screen.frame.height),
+        width: screen.frame.width)
+      let magnified = panel(screen.frame, level: level)
+      let lens = SelectionView(
+        frame: CGRect(origin: .zero, size: screen.frame.size), screen: screen, kind: .region,
+        allowsModeChange: true, captureOnRelease: false
+      ) { _ in }
+      let snapshot = ScreenSnapshot(image: desktopImage, frame: Coordinates.quartz(screen.frame))
+      let still = FrozenBackdrop(snapshot, frame: lens.frame)
+      lens.show(snapshot, behind: still, loupe: true)
+      let container = NSView(frame: lens.frame)
+      container.addSubview(still)
+      container.addSubview(lens)
+      magnified.contentView = container
+      magnified.ignoresMouseEvents = true
+      magnified.orderFrontRegardless()
+      // The edge of a figure on the first summary card.
+      let target = CGPoint(
+        x: screen.frame.width / 2 - 361, y: screen.frame.height / 2 + 174)
+      lens.present(pointer: target)
+      try await shoot(
+        [magnified],
+        CGRect(
+          x: screen.frame.minX + target.x - 170, y: screen.frame.minY + target.y - 240,
+          width: 520, height: 330), screen, directory, "magnifier")
+      magnified.orderOut(nil)
 
       // Remaining pictures use a plain backdrop so that nothing competes with the subject.
       // Scrolling capture panel next to the region being captured.
@@ -108,15 +139,19 @@ import SwiftUI
       let editor = EditorModel(image: try image(DemoChartCard(), width: 780))
       let w = Double(editor.original.width)
       let h = Double(editor.original.height)
-      editor.add(start: CGPoint(x: w * 0.48, y: h * 0.18), end: CGPoint(x: w * 0.72, y: h * 0.36))
+      editor.add(start: CGPoint(x: w * 0.62, y: h * 0.19), end: CGPoint(x: w * 0.72, y: h * 0.36))
       editor.tool = .rectangle
       editor.color = .blue
       editor.add(start: CGPoint(x: w * 0.74, y: h * 0.30), end: CGPoint(x: w * 0.93, y: h * 0.9))
       editor.tool = .number
       editor.color = .orange
-      editor.add(start: CGPoint(x: w * 0.44, y: h * 0.16), end: CGPoint(x: w * 0.44, y: h * 0.16))
-      editor.tool = .arrow
+      editor.add(start: CGPoint(x: w * 0.585, y: h * 0.16), end: CGPoint(x: w * 0.585, y: h * 0.16))
+      editor.tool = .text
       editor.color = .red
+      editor.startText(at: CGPoint(x: w * 0.36, y: h * 0.09))
+      editor.type("Best week")
+      editor.finishText()
+      editor.select(editor.marks.last?.id)
       backdrop.contentView = NSHostingView(rootView: DemoDesktop(showsWindow: false))
       try await snapshotWindow(
         EditorView(controller: controller, model: editor), title: "Screenshot Editor",
@@ -166,7 +201,7 @@ import SwiftUI
     panel.setFrame(frame, display: false)
     return panel
   }
-  private static func image<V: View>(_ view: V, width: CGFloat) throws -> CGImage {
+  static func image<V: View>(_ view: V, width: CGFloat) throws -> CGImage {
     let renderer = ImageRenderer(content: view.frame(width: width).environment(\.colorScheme, .light))
     renderer.scale = 2
     guard let image = renderer.cgImage else { throw SnapError(message: "Cannot render sample.") }

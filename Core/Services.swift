@@ -64,6 +64,51 @@ enum Coordinates {
     config.height = Int(rect.height * CGFloat(filter.pointPixelScale))
     return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
   }
+  /// Captures every display at once, leaving out SnapKit's own windows.
+  func freeze() async -> FrozenDesktop {
+    var desktop = FrozenDesktop(windows: SmartCrop.windowList())
+    guard
+      let content = try? await SCShareableContent.excludingDesktopWindows(
+        false, onScreenWindowsOnly: true)
+    else { return desktop }
+    for display in content.displays {
+      if let image = try? await capture(display.frame) {
+        desktop.screens.append(ScreenSnapshot(image: image, frame: display.frame))
+      }
+    }
+    return desktop
+  }
+  /// The filter and settings for recording a region of one display at up to 30 frames a second.
+  func recording(_ rect: CGRect) async throws -> (SCContentFilter, SCStreamConfiguration) {
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      false, onScreenWindowsOnly: true)
+    guard let display = content.displays.first(where: { $0.frame.contains(rect) }) else {
+      throw SnapError(message: "Select a recording area within one display.")
+    }
+    let own = content.applications.filter {
+      $0.processID == ProcessInfo.processInfo.processIdentifier
+    }
+    let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+    return (
+      filter,
+      Self.recordingConfiguration(
+        source: rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY),
+        scale: CGFloat(filter.pointPixelScale))
+    )
+  }
+  static func recordingConfiguration(source: CGRect, scale: CGFloat) -> SCStreamConfiguration {
+    let config = SCStreamConfiguration()
+    config.sourceRect = source
+    // Video encoders require even dimensions.
+    config.width = max(2, Int(source.width * scale) / 2 * 2)
+    config.height = max(2, Int(source.height * scale) / 2 * 2)
+    config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+    config.queueDepth = 6
+    config.showsCursor = true
+    config.showMouseClicks = true
+    config.capturesAudio = false
+    return config
+  }
   func scrollingWindow(for rect: CGRect) async throws -> SCWindow? {
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)
@@ -213,14 +258,22 @@ extension CGRect { var area: CGFloat { isNull ? 0 : width * height } }
 enum SmartCrop {
   /// Candidates under a Quartz point, innermost first. The selection overlay covers the screen, so
   /// Accessibility is asked about the window's own application rather than the system-wide element.
-  static func candidates(at point: CGPoint, windowsOnly: Bool = false) -> [CGRect] {
-    let windows =
-      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+  static func windowList() -> [[String: Any]] {
+    CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]] ?? []
+  }
+  /// Passing the window list from the moment of freezing also finds menus that have since closed.
+  static func candidates(
+    at point: CGPoint, windowsOnly: Bool = false, in frozen: [[String: Any]]? = nil
+  ) -> [CGRect] {
+    let windows = frozen ?? windowList()
+    // Normal windows, plus open pop-up menus when the screen is frozen.
+    let levels: Set<Int> =
+      frozen == nil ? [0] : [0, Int(CGWindowLevelForKey(.popUpMenuWindow))]
     var target: (pid: pid_t, frame: CGRect)?
     for window in windows {
       guard let pid = window[kCGWindowOwnerPID as String] as? Int, pid != Int(getpid()),
-        window[kCGWindowLayer as String] as? Int == 0,
+        levels.contains(window[kCGWindowLayer as String] as? Int ?? -1),
         let dict = window[kCGWindowBounds as String] as? [String: Any],
         let rect = CGRect(dictionaryRepresentation: dict as CFDictionary), rect.contains(point)
       else { continue }
@@ -291,6 +344,10 @@ struct HistoryItem: Identifiable {
 }
 @MainActor final class HistoryService: ObservableObject {
   @Published var items: [HistoryItem] = []
+  /// Text recognized inside each capture, kept beside it for searching.
+  @Published private(set) var texts: [URL: String] = [:]
+  @Published private(set) var indexing = false
+  private(set) var indexTask: Task<Void, Never>?
   let directory: URL
   init(directory: URL? = nil) {
     self.directory =
@@ -324,6 +381,55 @@ struct HistoryItem: Identifiable {
           id: $0,
           date: (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast)
       }.sorted { $0.date > $1.date }
+    texts = Dictionary(
+      uniqueKeysWithValues: items.compactMap { item in
+        storedText(item.id).map { (item.id, $0) }
+      })
+  }
+  private func textURL(_ image: URL) -> URL {
+    image.deletingPathExtension().appendingPathExtension("ocr")
+  }
+  private func storedText(_ image: URL) -> String? {
+    let url = textURL(image)
+    guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+      values.isRegularFile == true, values.isSymbolicLink != true
+    else { return nil }
+    return try? String(contentsOf: url, encoding: .utf8)
+  }
+  func matches(_ item: HistoryItem, _ search: String) -> Bool {
+    search.isEmpty || item.source.localizedCaseInsensitiveContains(search)
+      || texts[item.id]?.localizedCaseInsensitiveContains(search) == true
+  }
+  /// Recognizes text in captures that have none yet, one at a time and entirely on this Mac.
+  func indexMissing() {
+    guard indexTask == nil else { return }
+    indexing = true
+    indexTask = Task {
+      while !Task.isCancelled, let item = items.first(where: { texts[$0.id] == nil }) {
+        let url = item.id
+        let text = await Task.detached(priority: .utility) { () -> String in
+          guard let image = Images.load(url) else { return "" }
+          return (try? await OCRService.recognize(image)) ?? ""
+        }.value
+        // The capture may have been removed while it was being read.
+        guard !Task.isCancelled else { break }
+        guard owns(url) else {
+          if items.contains(where: { $0.id == url }) { reload() }
+          continue
+        }
+        try? text.write(to: textURL(url), atomically: true, encoding: .utf8)
+        texts[url] = text
+      }
+      indexing = false
+      indexTask = nil
+    }
+  }
+  func removeTextIndex() {
+    indexTask?.cancel()
+    for item in items where owns(item.id) {
+      try? FileManager.default.removeItem(at: textURL(item.id))
+    }
+    texts = [:]
   }
   func add(_ image: CGImage, source: String = "Screenshot") async throws {
     let url = directory.appendingPathComponent(UUID().uuidString + ".png")
@@ -345,6 +451,7 @@ struct HistoryItem: Identifiable {
     try? FileManager.default.removeItem(at: item.id)
     try? FileManager.default.removeItem(
       at: item.id.deletingPathExtension().appendingPathExtension("source"))
+    try? FileManager.default.removeItem(at: textURL(item.id))
     reload()
   }
   func clean(days: Int, now: Date = Date()) {
