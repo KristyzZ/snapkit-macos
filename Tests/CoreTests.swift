@@ -263,6 +263,28 @@ import AppKit
     let joinedPixels = try pixels(joined)
     let wantedPixels = try pixels(wanted.makeImage()!)
     check(joinedPixels == wantedPixels, "sticky page stitches back to the original pixels")
+    var reversible = composer
+    for target in [offset - 12, offset - 300, offset - 705] {
+      let frame = try screen(target)
+      _ = reversible.add(frame)
+      check(reversible.height == 800 + target, "scrolling back trims to offset \(target)")
+    }
+    _ = reversible.add(try! screen(offset - 400))
+    let resumed = try pixels(try reversible.image())
+    var direct = ScrollComposer(first: try screen(0))
+    for target in stride(from: 250, to: offset - 400, by: 250) { _ = direct.add(try! screen(target)) }
+    _ = direct.add(try! screen(offset - 400))
+    let expectedResume = try pixels(try direct.image())
+    check(resumed == expectedResume, "scrolling down again after going back stitches cleanly")
+    var early = ScrollComposer(first: try screen(400))
+    _ = early.add(try screen(600))
+    _ = early.add(try screen(400))
+    check(early.height == 800, "scrolling back to the start leaves only the first frame")
+    let above = early.add(try screen(250))
+    check(
+      above == .unchanged && early.height == 800, "scrolling above the start keeps the first frame")
+    let after = early.add(try screen(520))
+    check(after == .appended(120), "capture resumes after scrolling above the start")
     let preview = try composer.image(scaledToWidth: 300)
     check(preview.width == 300, "scroll preview scales to requested width")
     let jumped = composer.add(try screen(2800))
@@ -285,6 +307,36 @@ import AppKit
     check(
       sidebarOverlap == 800 - 337,
       "static sidebar does not affect alignment")
+    // Marks along the bottom edge, like rounded window corners, must not repeat down the image.
+    func cornered(_ offset: Int) throws -> CGImage {
+      let frame = try ImageProcessor.context(width: 900, height: 800)
+      frame.draw(
+        page.cropping(to: CGRect(x: 0, y: offset, width: 900, height: 800))!,
+        in: CGRect(x: 0, y: 0, width: 900, height: 800))
+      frame.setFillColor(NSColor.systemRed.cgColor)
+      frame.fill(CGRect(x: 0, y: 0, width: 30, height: 30))
+      return frame.makeImage()!
+    }
+    var edged = ScrollComposer(first: try cornered(0))
+    for target in [200, 400, 600] { _ = edged.add(try cornered(target)) }
+    let edgedImage = try edged.image()
+    let edgedPixels = try pixels(edgedImage)
+    let marked = (0..<edgedImage.height).filter { row in
+      let i = (row * edgedImage.width + 5) * 4
+      return edgedPixels[i] > 200 && edgedPixels[i + 1] < 100
+    }
+    check(
+      edged.height == 1400 && marked.allSatisfy { $0 >= 1370 },
+      "bottom corner marks appear only at the end")
+    let tall = try ImageProcessor.render(textFixture, marks: [], width: 1200)
+    var timed = ScrollComposer(
+      first: tall.cropping(to: CGRect(x: 0, y: 0, width: 1200, height: 1600))!)
+    let nextFrame = tall.cropping(to: CGRect(x: 0, y: 700, width: 1200, height: 1600))!
+    let timer = ContinuousClock()
+    let timingStart = timer.now
+    let timedOutcome = timed.add(nextFrame)
+    print("BENCHMARK: scroll alignment 1200x1600 \(timingStart.duration(to: timer.now))")
+    check(timedOutcome == .appended(700), "large frame aligns")
     let bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
     let box = CGRect(x: 100, y: 100, width: 200, height: 100)
     check(

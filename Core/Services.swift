@@ -110,6 +110,48 @@ enum Coordinates {
     return result
   }
 
+  /// A running stream of the region, cropped from its window when one contains it.
+  func scrollSource(_ rect: CGRect, in window: SCWindow?) async throws -> ScrollFrameSource {
+    let config = SCStreamConfiguration()
+    if let window {
+      guard window.frame.contains(rect) else {
+        throw SnapError(message: "The scrolling region no longer fits inside its window.")
+      }
+      let filter = SCContentFilter(desktopIndependentWindow: window)
+      let scale = CGFloat(filter.pointPixelScale)
+      guard window.frame.width * scale * window.frame.height * scale <= 100_000_000 else {
+        throw SnapError(message: "The source window exceeds the 100 megapixel capture limit.")
+      }
+      config.ignoreShadowsSingleWindow = true
+      config.width = Int(window.frame.width * scale)
+      config.height = Int(window.frame.height * scale)
+      let source = ScrollFrameSource(
+        crop: CGRect(
+          x: (rect.minX - window.frame.minX) * scale,
+          y: (rect.minY - window.frame.minY) * scale, width: rect.width * scale,
+          height: rect.height * scale
+        ).integral)
+      try await source.start(filter: filter, configuration: config)
+      return source
+    }
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      false, onScreenWindowsOnly: true)
+    guard let display = content.displays.first(where: { $0.frame.contains(rect) }) else {
+      throw SnapError(message: "Select a scrolling area within one display.")
+    }
+    let own = content.applications.filter {
+      $0.processID == ProcessInfo.processInfo.processIdentifier
+    }
+    let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+    let scale = CGFloat(filter.pointPixelScale)
+    config.sourceRect = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+    config.width = Int(rect.width * scale)
+    config.height = Int(rect.height * scale)
+    let source = ScrollFrameSource(crop: nil)
+    try await source.start(filter: filter, configuration: config)
+    return source
+  }
+
   func activateScrollingWindow(_ window: SCWindow) {
     guard let owner = window.owningApplication else { return }
     NSRunningApplication(processIdentifier: owner.processID)?.activate(options: [])

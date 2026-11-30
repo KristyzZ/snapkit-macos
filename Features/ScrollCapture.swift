@@ -162,29 +162,32 @@ extension AppController {
     }
     try checkCancelled()
     if let sourceWindow { capture.activateScrollingWindow(sourceWindow) }
-    func snapshot() async throws -> CGImage {
-      if let sourceWindow { return try await capture.capture(rect, in: sourceWindow) }
-      return try await capture.capture(rect)
-    }
-    /// Waits until two consecutive snapshots agree, bounded so that animation cannot stall capture.
-    func settled() async throws -> CGImage {
-      var current = try await snapshot()
-      var gray = GrayFrame(current)
-      for _ in 0..<8 {
-        try await Task.sleep(for: .milliseconds(110))
-        try checkCancelled()
-        let next = try await snapshot()
-        let nextGray = GrayFrame(next)
-        let stable = Stitcher.same(gray, nextGray)
-        current = next
-        gray = nextGray
-        if stable { break }
-      }
-      return current
-    }
-    // Activation changes window appearance, so the first frame is taken after it settles.
+    // Activation changes window appearance, so streaming starts after it settles.
     try await Task.sleep(for: .milliseconds(300))
-    let initial = sourceWindow == nil ? first : try await settled()
+    let source = try await capture.scrollSource(rect, in: sourceWindow)
+    defer { source.stop() }
+    for _ in 0..<150 where source.latest == nil {
+      try await Task.sleep(for: .milliseconds(20))
+      try checkCancelled()
+    }
+    /// Waits until the content stops changing, bounded so that animation cannot stall capture.
+    func settled() async throws -> CGImage {
+      var previous: GrayFrame?
+      for _ in 0..<8 {
+        try await Task.sleep(for: .milliseconds(100))
+        try checkCancelled()
+        guard let frame = source.latest else { continue }
+        // A fading scroll bar still sends frames, so compare pixels as well as arrival times.
+        if source.quiet > .milliseconds(160) { break }
+        let gray = GrayFrame(frame)
+        if let previous, Stitcher.same(previous, gray) { break }
+        previous = gray
+      }
+      _ = try source.take()
+      guard let frame = source.latest else { throw SnapError(message: "No frames were received.") }
+      return frame
+    }
+    let initial = try await settled()
     try checkCancelled()
     var composer = ScrollComposer(first: initial)
     let scale = CGFloat(initial.height) / max(1, rect.height)
@@ -194,15 +197,14 @@ extension AppController {
     outline.orderFrontRegardless()
     panel.orderFrontRegardless()
 
-    func record(_ frame: CGImage) throws {
+    var refreshed = ContinuousClock.now
+    /// The thumbnail is redrawn at a limited rate so that it never slows alignment.
+    func publish(force: Bool = false) throws {
       progress.frames = composer.frames
       progress.height = composer.height
+      guard force || refreshed.duration(to: .now) > .milliseconds(200) else { return }
+      refreshed = .now
       progress.thumbnail = Images.ns(try composer.image(scaledToWidth: 400))
-      if let directory = debugDirectory {
-        try Images.data(frame).write(
-          to: directory.appendingPathComponent("ScrollFrame-\(composer.frames).png"),
-          options: .atomic)
-      }
     }
     func add(_ frame: CGImage, expected: Int?) async throws -> ScrollComposer.Outcome {
       var working = composer
@@ -211,8 +213,34 @@ extension AppController {
         return (working, outcome)
       }.value
       composer = result.0
-      if case .appended = result.1 { try record(frame) }
+      switch result.1 {
+      case .appended, .rewound:
+        try publish()
+        if let directory = debugDirectory {
+          try Images.data(frame).write(
+            to: directory.appendingPathComponent("ScrollFrame-\(composer.frames).png"),
+            options: .atomic)
+        }
+      default: break
+      }
       return result.1
+    }
+    /// Jumps to the newest frame when it still overlaps, and otherwise walks through the backlog.
+    func follow(_ batch: [CGImage]) async throws -> Bool {
+      guard let newest = batch.last else { return true }
+      var outcome = try await add(newest, expected: nil)
+      if outcome == .unreliable {
+        for frame in batch.dropLast() {
+          let step = try await add(frame, expected: nil)
+          if step != .unreliable { outcome = step }
+          if step == .full { break }
+        }
+        if outcome != .unreliable, try await add(newest, expected: nil) == .unreliable {
+          return false
+        }
+      }
+      if outcome == .full { progress.stop = true }
+      return outcome != .unreliable
     }
 
     let center = CGPoint(x: rect.midX, y: rect.midY)
@@ -221,6 +249,7 @@ extension AppController {
     var failures = 0
     var warped = false
     var automaticFrames = 1
+    var lostSince: ContinuousClock.Instant?
     // Manual capture has no frame limit: it ends on Done, or at the maximum image height.
     while !finished {
       try checkCancelled()
@@ -253,7 +282,8 @@ extension AppController {
           // Keep enough overlap even when an application scrolls further than requested.
           if CGFloat(shift) / scale > rect.height * 0.65 { step *= 0.7 }
           progress.warning = false
-        case .unchanged:
+        case .unchanged, .rewound:
+          // A page that bounces back at its end has also stopped advancing.
           still += 1
           if still >= 3 {
             if composer.frames > 1 {
@@ -283,31 +313,34 @@ extension AppController {
         }
       } else {
         warped = false
-        if failures == 0 {
+        if lostSince == nil {
           progress.warning = false
           progress.status =
             composer.frames == 1
-            ? "Scroll down as far as you like, then press Done."
-            : "Capturing as you scroll. Press Done to finish."
+            ? "Scroll as far as you like. Scroll back to trim, then press Done."
+            : "Scroll back to trim, or press Done to finish."
         }
-        try await Task.sleep(for: .milliseconds(80))
-        let frame = try await snapshot()
-        if finished { break }
-        switch try await add(frame, expected: nil) {
-        case .appended:
-          failures = 0
+        let batch = try source.take()
+        if batch.isEmpty {
+          try await Task.sleep(for: .milliseconds(12))
+          continue
+        }
+        if try await follow(batch) {
+          lostSince = nil
           still = 0
-        case .unchanged: break
-        case .unreliable:
-          failures += 1
-          if failures >= 4 {
+          failures = 0
+        } else if let since = lostSince {
+          if since.duration(to: .now) > .milliseconds(500) {
             progress.warning = true
             progress.status = "Lost track. Scroll back to where capture left off."
           }
-        case .full: progress.stop = true
+        } else {
+          lostSince = .now
         }
       }
     }
+    // Include whatever was scrolled just before Done was pressed.
+    if !progress.cancel && !progress.automatic { _ = try await follow(try source.take()) }
     try checkCancelled()
     let output = composer
     return try await Task.detached(priority: .userInitiated) { try output.image() }.value

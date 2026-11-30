@@ -11,7 +11,8 @@ SwiftUI supplies Settings, history, preview, and editor UI. AppKit owns the appl
 - `Core/CaptureCancellation.swift`: temporary capture-scoped Escape hotkey and local key monitor, with an optional trusted global monitor fallback. Explicit cleanup restores ordinary Escape routing when a session ends.
 - `Core/Shortcuts.swift`: Carbon RegisterEventHotKey bindings. No event tap or Accessibility is required for global shortcuts. Native registration reports conflicts; it cannot enumerate all app-local key equivalents.
 - `Core/ImageProcessing.swift`: original-preserving raster edits and high-resolution presentation rendering. Secure redaction replaces pixels before encoding. Core Image blur/pixelation and Core Graphics shapes flatten to CGImage.
-- `Core/Scrolling.swift`: alignment on full-height grayscale frames. Static header/footer rows and unchanging columns are excluded; blank rows are not scored; ambiguous offsets are refused unless the expected scroll distance singles one out. `ScrollComposer` accumulates strips and keeps sticky bars once.
+- `Core/Scrolling.swift`: alignment on full-height grayscale frames. Static header/footer rows and unchanging columns are excluded; blank rows are not scored; ambiguous offsets are refused unless the expected scroll distance singles one out. `ScrollComposer` tests both directions, appends strips when the page advances, trims them when it moves back, and keeps sticky bars once.
+- `Core/ScrollFrameSource.swift`: ScreenCaptureKit stream of the scrolling region with a small, evenly thinned in-memory backlog.
 - `Features/ScrollCapture.swift`: automatic and follow-along capture loop, live preview panel and region outline.
 - `Core/DocsRenderer.swift`, `Core/LiveScrollCheck.swift`: developer launch flags that use only SnapKit-owned synthetic windows.
 - `Features/`: reusable native UI (shared styling in `Design.swift`), selection overlay, editor model, lazy history thumbnails and shortcut recorder.

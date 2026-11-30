@@ -18,6 +18,14 @@ This is a development milestone, not full V1 acceptance. Results below come from
 - The automatic live check still produces 6280 px.
 - Not verified: scrolling by trackpad or mouse wheel in third-party apps.
 
+## Scroll-back trimming and continuous streaming — 2026-11-30
+
+- `./Scripts/test.sh` passes 81 checks, including trimming on scroll-back compared pixel for pixel, scrolling above the start, and bottom-corner marks appearing only once.
+- One 1200 × 1600 alignment step measured about 25 ms in the optimised test build (39 ms before sampling changes).
+- `--verify-live-scroll --manual` passed three times: a synthetic view was scrolled programmatically at about 4000 points per second (460-point scrolling area), then back 900 points; output height was exact. One stitched result was inspected: rows in order, no seams.
+- The automatic live check passes in about 10 s.
+- Not verified: trackpad or wheel scrolling in third-party apps, the display-stream fallback for selections outside a single window, Escape during a streaming capture.
+
 ## Environment
 
 - macOS 26.6.2, build 25G83; Apple Silicon arm64 host.

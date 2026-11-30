@@ -1,4 +1,5 @@
 import CoreGraphics
+import Dispatch
 
 /// Grayscale copy used for alignment. Rows keep native resolution so offsets are exact to the pixel;
 /// columns are reduced to keep the search fast.
@@ -31,6 +32,8 @@ struct ScrollMatch: Equatable {
   /// Rows at the top and bottom that did not change, such as sticky bars.
   let header: Int
   let footer: Int
+  /// Mean pixel difference at this offset; lower is a closer match.
+  var error = 0.0
 }
 
 enum ScrollComparison: Equatable {
@@ -116,6 +119,8 @@ enum Stitcher {
         guard length > minimumOverlap else { return .unreliable }
 
         // Blank rows match any offset, so only rows with visible detail are scored.
+        // Tall frames are sampled on every other row; each offset is still tried.
+        let stride = length > 400 ? 2 : 1
         var coarse: [(shift: Int, error: Double)] = []
         for shift in 1...(length - minimumOverlap) {
           var total = 0
@@ -133,7 +138,7 @@ enum Stitcher {
               total += min(error / buckets, 48)
               rows += 1
             }
-            y += 1
+            y += stride
           }
           if rows >= 6 { coarse.append((shift, Double(total) / Double(rows))) }
         }
@@ -146,7 +151,7 @@ enum Stitcher {
         }
 
         // Verify the strongest offsets against individual pixels.
-        let step = max(1, columns.count / 160)
+        let step = max(1, columns.count / 96)
         func verify(_ shift: Int) -> (shift: Int, agreement: Double, error: Double)? {
           var rows = 0
           var agreeing = 0
@@ -185,16 +190,17 @@ enum Stitcher {
           abs($0.shift - best.shift) > 3 && $0.error - best.error < 0.35
             && best.agreement - $0.agreement < 0.02
         }
-        var chosen = best.shift
+        var chosen = best
         if !rivals.isEmpty {
           guard let expected else { return .unreliable }
           let options = ([best] + rivals).sorted {
             abs($0.shift - expected) < abs($1.shift - expected)
           }
           guard abs(options[0].shift - expected) <= max(6, expected / 5) else { return .unreliable }
-          chosen = options[0].shift
+          chosen = options[0]
         }
-        return .moved(ScrollMatch(shift: chosen, header: header, footer: footer))
+        return .moved(
+          ScrollMatch(shift: chosen.shift, header: header, footer: footer, error: chosen.error))
       }
     }
   }
@@ -231,6 +237,8 @@ struct ScrollComposer {
 
   enum Outcome: Equatable {
     case appended(Int)
+    /// The user scrolled back, and this many rows were removed from the end.
+    case rewound(Int)
     case unchanged
     case unreliable
     case full
@@ -246,37 +254,82 @@ struct ScrollComposer {
   mutating func add(_ next: CGImage, expected: Int? = nil) -> Outcome {
     guard next.width == width, next.height == last.height else { return .unreliable }
     let gray = GrayFrame(next)
-    switch Stitcher.compare(lastGray, gray, expected: expected) {
-    case .unchanged: return .unchanged
-    case .unreliable: return Stitcher.same(lastGray, gray) ? .unchanged : .unreliable
-    case .moved(let match):
-      let frameHeight = next.height
-      let fixed = footer ?? min(match.footer, frameHeight - match.shift - 1)
-      let top = frameHeight - fixed - match.shift
-      guard top >= 0 else { return .unreliable }
-      guard height + match.shift <= Self.maximumHeight,
-        Double(width) * Double(height + match.shift) <= 100_000_000
-      else { return .full }
-      guard
-        let strip = next.cropping(to: CGRect(x: 0, y: top, width: width, height: match.shift))?
-          .detached()
-      else { return .unreliable }
-      if footer == nil {
-        footer = fixed
-        if let head = segments[0].cropping(
-          to: CGRect(x: 0, y: 0, width: width, height: frameHeight - fixed))
-        {
-          segments[0] = head
-        }
+    // Both directions are tested at once, and the closer match decides which way the page moved.
+    let previous = lastGray
+    var results = [ScrollComparison](repeating: .unreliable, count: 2)
+    results.withUnsafeMutableBufferPointer { buffer in
+      let output = buffer
+      DispatchQueue.concurrentPerform(iterations: 2) { direction in
+        output[direction] =
+          direction == 0
+          ? Stitcher.compare(previous, gray, expected: expected)
+          : Stitcher.compare(gray, previous)
       }
-      segments.append(strip)
-      last = next
-      lastGray = gray
-      height += match.shift
-      lastShift = match.shift
-      frames += 1
-      return .appended(match.shift)
     }
+    switch (results[0], results[1]) {
+    case (.unchanged, _): return .unchanged
+    case (.moved(let down), .moved(let up)):
+      if abs(down.error - up.error) < 0.35 { return .unreliable }
+      return down.error < up.error
+        ? append(next, gray: gray, match: down) : rewind(next, gray: gray, match: up)
+    case (.moved(let down), _): return append(next, gray: gray, match: down)
+    case (_, .moved(let up)): return rewind(next, gray: gray, match: up)
+    default: return Stitcher.same(previous, gray) ? .unchanged : .unreliable
+    }
+  }
+  private mutating func rewind(_ next: CGImage, gray: GrayFrame, match: ScrollMatch) -> Outcome {
+    // Scrolling above the starting point leaves the capture and its anchor as they were.
+    guard height - match.shift >= next.height else { return .unchanged }
+    var remaining = match.shift
+    while remaining > 0, let tail = segments.last {
+      if tail.height <= remaining {
+        segments.removeLast()
+        remaining -= tail.height
+      } else {
+        guard
+          let kept = tail.cropping(
+            to: CGRect(x: 0, y: 0, width: width, height: tail.height - remaining))
+        else { return .unreliable }
+        segments[segments.count - 1] = kept
+        remaining = 0
+      }
+    }
+    last = next
+    lastGray = gray
+    height -= match.shift
+    lastShift = nil
+    return .rewound(match.shift)
+  }
+  private mutating func append(_ next: CGImage, gray: GrayFrame, match: ScrollMatch) -> Outcome {
+    let frameHeight = next.height
+    // New rows are taken from above a bottom margin, so rounded window corners and edge shading
+    // appear only at the end of the finished image.
+    let margin = min(48, frameHeight / 10)
+    let fixed = footer ?? min(max(match.footer, margin), frameHeight - match.shift - 1)
+    let top = frameHeight - fixed - match.shift
+    guard top >= 0 else { return .unreliable }
+    guard height + match.shift <= Self.maximumHeight,
+      Double(width) * Double(height + match.shift) <= 100_000_000
+    else { return .full }
+    guard
+      let strip = next.cropping(to: CGRect(x: 0, y: top, width: width, height: match.shift))?
+        .detached()
+    else { return .unreliable }
+    if footer == nil {
+      footer = fixed
+      if let head = segments[0].cropping(
+        to: CGRect(x: 0, y: 0, width: width, height: frameHeight - fixed))
+      {
+        segments[0] = head
+      }
+    }
+    segments.append(strip)
+    last = next
+    lastGray = gray
+    height += match.shift
+    lastShift = match.shift
+    frames += 1
+    return .appended(match.shift)
   }
   private var pieces: [CGImage] {
     guard let footer, footer > 0,
