@@ -10,7 +10,7 @@ SwiftUI supplies Settings, history, preview, and editor UI. AppKit owns the appl
 - `Core/WorkflowEngine.swift`: deterministic validation/planning, consumed by the actual orchestration loop. Processing precedes external app transfer.
 - `Core/Shortcuts.swift`: Carbon RegisterEventHotKey bindings. No event tap or Accessibility is required for global shortcuts. Native registration reports conflicts; it cannot enumerate all app-local key equivalents.
 - `Core/ImageProcessing.swift`: original-preserving raster edits and high-resolution presentation rendering. Secure redaction replaces pixels before encoding. Core Image blur/pixelation and Core Graphics shapes flatten to CGImage.
-- `Core/Scrolling.swift`: bounded automatic/manual capture, stable-frame sampling, grayscale overlap search with ambiguity rejection, and pixel stitching.
+- `Core/Scrolling.swift`: bounded automatic/manual capture, stable-frame sampling, coarse grayscale overlap search, exact native-pixel refinement and ambiguity rejection, and pixel stitching.
 - `Features/`: reusable native UI, selection overlay, editor model, lazy history thumbnails and shortcut recorder.
 
 ## Coordinates and capture
@@ -29,7 +29,7 @@ No timers poll the display or clipboard while idle. Preview dismissal uses a tem
 
 Screen Recording is checked before capture; missing permission opens explanations without repeatedly prompting. The explicit permissions button verifies access using ScreenCaptureKit shareable content and exposes system errors; a successful backend check is accepted even if legacy preflight disagrees. Requests occur only from this explicit action. Accessibility denial preserves manual/window geometry fallback. No private API or Automation permission is used. Direct-to-app uses adapters selected by known bundle identifiers and safely falls back to clipboard/open; attachment is not asserted.
 
-History cleanup checks the exact owned parent directory and deletes only entries enumerated by the history service. Saved outputs are separate. Image export is flattened and originals stay untouched. Repository ignore rules exclude builds and fixtures. The runtime diagnostic flag writes only booleans, shortcut conflict names, and readiness timing, never screen or clipboard content.
+History cleanup checks the exact owned parent directory, UUID filename, regular-file status and matching ownership metadata. User-saved PNGs inside the internal folder are excluded unless SnapKit created their ownership sidecar; symbolic links are excluded. Saved outputs are separate. Image export is flattened and originals stay untouched. Repository ignore rules exclude builds and fixtures. The runtime diagnostic flag writes only booleans, shortcut conflict names, and readiness timing, never screen or clipboard content.
 
 ## Current architecture debt
 

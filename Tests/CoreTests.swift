@@ -1,105 +1,228 @@
 import AppKit
 
 @main struct CoreTests {
-    static var count = 0
-    static func check(_ condition: @autoclosure () -> Bool,_ name:String) { guard condition() else {fatalError("FAIL: \(name)")}; count += 1; print("PASS: \(name)") }
-    static func pixels(_ image:CGImage) throws -> [UInt8] {
-        let ctx = try ImageProcessor.context(width:image.width,height:image.height);ctx.draw(image,in:CGRect(x:0,y:0,width:image.width,height:image.height))
-        return Array(UnsafeBufferPointer(start:ctx.data!.assumingMemoryBound(to:UInt8.self),count:ctx.bytesPerRow*ctx.height))
+  static var count = 0
+  static func check(_ condition: @autoclosure () -> Bool, _ name: String) {
+    guard condition() else { fatalError("FAIL: \(name)") }
+    count += 1
+    print("PASS: \(name)")
+  }
+  static func pixels(_ image: CGImage) throws -> [UInt8] {
+    let ctx = try ImageProcessor.context(width: image.width, height: image.height)
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    return Array(
+      UnsafeBufferPointer(
+        start: ctx.data!.assumingMemoryBound(to: UInt8.self), count: ctx.bytesPerRow * ctx.height))
+  }
+  @MainActor static func main() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "SnapKitTests-" + UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let name = Naming.name(
+      template: "{prefix}{app}_{seq}{suffix}", app: "Safari/Private:Tab", title: "", date: Date(),
+      sequence: 4, prefix: "P_", suffix: "_S")
+    check(name == "P_Safari_Private_Tab_004_S", "filename tokens and sanitization")
+    check(
+      Naming.name(
+        template: "..", app: "", title: "", date: Date(), sequence: 0, prefix: "", suffix: "")
+        == "Screenshot", "empty and hidden filename safety")
+    check(
+      Naming.name(
+        template: String(repeating: "x", count: 500), app: "", title: "", date: Date(), sequence: 0,
+        prefix: "", suffix: ""
+      ).count == 180, "filename length bound")
+    try Data([1]).write(to: root.appendingPathComponent("Test.png"))
+    check(
+      Naming.unique(root, name: "Test", ext: "png").lastPathComponent == "Test-1.png",
+      "duplicate filenames preserve existing file")
+    let suite = "SnapKitTests." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = SettingsStore(defaults: defaults)
+    settings.value.save = true
+    settings.folder(root)
+    let loaded = SettingsStore(defaults: defaults)
+    check(loaded.value.save && loaded.value.folder == root.path, "preferences round trip")
+    check(
+      !Preferences().save && Preferences().history && Preferences().retention == 7,
+      "privacy-conscious defaults")
+    let rect = CGRect(x: -800, y: 200, width: 400, height: 300)
+    check(
+      Coordinates.quartz(Coordinates.quartz(rect)) == rect,
+      "coordinate conversion involution on negative display origin")
+    var workflow = Workflow()
+    workflow.ocr = true
+    workflow.app = "Discord"
+    check(workflow.validation != nil, "workflow rejects text and image transfer")
+    workflow.app = "None"
+    check(workflow.validation == nil, "text workflow accepted")
+    let visual = Workflow(name: "Safe image", beautify: true, app: "ChatGPT")
+    let plan = try WorkflowEngine.plan(visual, preferences: Preferences(), capture: .smart)
+    check(
+      plan == [.beautify, .history, .copyImage, .transfer],
+      "workflow executes processing before external transfer")
+    let textPlan = try WorkflowEngine.plan(
+      Workflow(name: "Text", ocr: true), preferences: Preferences(), capture: .region)
+    check(textPlan == [.history, .copyText], "OCR workflow copies text without image transfer")
+    let context = try ImageProcessor.context(width: 192, height: 900)
+    // Deterministic pseudo-random rows distinguish scroll offsets and repeated-pattern failures.
+    for y in 0..<900 {
+      for x in 0..<192 {
+        let v = CGFloat((y * 73 + x * 31 + (y * y * 17) % 251) % 256) / 255
+        context.setFillColor(NSColor(white: v, alpha: 1).cgColor)
+        context.fill(CGRect(x: x, y: y, width: 1, height: 1))
+      }
     }
-    @MainActor static func main() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("SnapKitTests-"+UUID().uuidString,isDirectory:true)
-        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
-        defer {try? FileManager.default.removeItem(at:root)}
-        let name = Naming.name(template:"{prefix}{app}_{seq}{suffix}",app:"Safari/Private:Tab",title:"",date:Date(),sequence:4,prefix:"P_",suffix:"_S")
-        check(name == "P_Safari_Private_Tab_004_S","filename tokens and sanitization")
-        check(Naming.name(template:"..",app:"",title:"",date:Date(),sequence:0,prefix:"",suffix:"") == "Screenshot","empty and hidden filename safety")
-        check(Naming.name(template:String(repeating:"x",count:500),app:"",title:"",date:Date(),sequence:0,prefix:"",suffix:"").count == 180,"filename length bound")
-        try Data([1]).write(to:root.appendingPathComponent("Test.png"))
-        check(Naming.unique(root,name:"Test",ext:"png").lastPathComponent == "Test-1.png","duplicate filenames preserve existing file")
-        let suite = "SnapKitTests."+UUID().uuidString;let defaults = UserDefaults(suiteName:suite)!
-        defer {defaults.removePersistentDomain(forName:suite)}
-        let settings = SettingsStore(defaults:defaults);settings.value.save = true;settings.folder(root)
-        let loaded = SettingsStore(defaults:defaults)
-        check(loaded.value.save && loaded.value.folder == root.path,"preferences round trip")
-        check(!Preferences().save && Preferences().history && Preferences().retention == 7,"privacy-conscious defaults")
-        let rect = CGRect(x:-800,y:200,width:400,height:300)
-        check(Coordinates.quartz(Coordinates.quartz(rect)) == rect,"coordinate conversion involution on negative display origin")
-        var workflow = Workflow();workflow.ocr = true;workflow.app = "Discord"
-        check(workflow.validation != nil,"workflow rejects text and image transfer")
-        workflow.app = "None";check(workflow.validation == nil,"text workflow accepted")
-        let visual = Workflow(name:"Safe image",beautify:true,app:"ChatGPT")
-        let plan = try WorkflowEngine.plan(visual,preferences:Preferences(),capture:.smart)
-        check(plan == [.beautify,.history,.copyImage,.transfer],"workflow executes processing before external transfer")
-        let textPlan = try WorkflowEngine.plan(Workflow(name:"Text",ocr:true),preferences:Preferences(),capture:.region)
-        check(textPlan == [.history,.copyText],"OCR workflow copies text without image transfer")
-        let context = try ImageProcessor.context(width:192,height:900)
-        // Deterministic pseudo-random rows distinguish scroll offsets and repeated-pattern failures.
-        for y in 0..<900 {for x in 0..<192 {let v = CGFloat((y*73+x*31+(y*y*17)%251)%256)/255;context.setFillColor(NSColor(white:v,alpha:1).cgColor);context.fill(CGRect(x:x,y:y,width:1,height:1))}}
-        let full = context.makeImage()!;let a = full.cropping(to:CGRect(x:0,y:0,width:192,height:500))!;let b = full.cropping(to:CGRect(x:0,y:300,width:192,height:500))!
-        let overlap = Stitcher.overlap(a,b)
-        check(overlap != nil && abs(overlap!-200)<=4,"scroll overlap detects 200px shared content")
-        let stitched = try Stitcher.append(a,b,overlap:200)
-        check(stitched.width == 192 && stitched.height == 800,"stitched dimensions remove duplicated overlap")
-        let expected = full.cropping(to:CGRect(x:0,y:0,width:192,height:800))!
-        let stitchedPixels = try pixels(stitched);let expectedPixels = try pixels(expected)
-        check(stitchedPixels == expectedPixels,"stitching preserves pixel ordering")
-        check(Stitcher.same(a,a),"end-of-scroll duplicate frame detection")
-        let solid = try ImageProcessor.context(width:192,height:500);solid.setFillColor(NSColor.white.cgColor);solid.fill(CGRect(x:0,y:0,width:192,height:500));let white = solid.makeImage()!
-        check(Stitcher.overlap(white,white) == nil,"ambiguous repeated patterns rejected")
-        let redaction = Mark(tool:.redact,start:CGPoint(x:30,y:40),end:CGPoint(x:90,y:100),text:"",strength:20,number:1)
-        let redacted = try ImageProcessor.render(white,marks:[redaction]);let bytes = try pixels(redacted)
-        let index = (60*redacted.width+50)*4
-        check(bytes[index] == 0 && bytes[index+1] == 0 && bytes[index+2] == 0 && bytes[index+3] == 255,"solid redaction replaces underlying pixels")
-        let outside = (10*redacted.width+10)*4;check(bytes[outside] == 255,"redaction preserves outside region")
-        let png = try Images.data(redacted);let roundtrip = root.appendingPathComponent("Redacted.png");try png.write(to:roundtrip)
-        let encodedPixels = try pixels(Images.load(roundtrip)!);let redactedPixels = try pixels(redacted)
-        check(encodedPixels == redactedPixels,"redaction survives flattened PNG export")
-        let crop = Mark(tool:.crop,start:CGPoint(x:10,y:20),end:CGPoint(x:110,y:220),text:"",strength:20,number:1)
-        let cropped = try ImageProcessor.render(white,marks:[crop]);check(cropped.width == 100 && cropped.height == 200,"crop dimensions")
-        let resized = try ImageProcessor.render(cropped,marks:[],width:200);check(resized.width == 200 && resized.height == 400,"resize preserves aspect ratio")
-        let styled = try ImageProcessor.beauty(cropped,style:BeautyStyle(enabled:true,padding:20,radius:12,shadow:10,background:"Paper",aspect:"1:1",frame:true))
-        check(styled.width == styled.height && styled.width>=240,"beautification dimensions and aspect ratio")
-        let history = HistoryService(directory:root.appendingPathComponent("History"));try await history.add(white)
-        check(history.items.count == 1,"history stores internal image")
-        let saved = root.appendingPathComponent("UserSaved.png");try Images.data(white).write(to:saved)
-        history.clean(days:7,now:Date().addingTimeInterval(8*86400))
-        check(history.items.isEmpty,"history retention removes expired captures")
-        check(FileManager.default.fileExists(atPath:saved.path),"history cleanup preserves user saved images")
-        history.delete(HistoryItem(id:saved,date:.distantPast));check(FileManager.default.fileExists(atPath:saved.path),"history deletion rejects files outside owned directory")
-        // OCR uses only a synthetic fixture, never the user's display or clipboard.
-        let ocrContext = try ImageProcessor.context(width:800,height:200);ocrContext.setFillColor(NSColor.white.cgColor);ocrContext.fill(CGRect(x:0,y:0,width:800,height:200))
-        NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current = NSGraphicsContext(cgContext:ocrContext,flipped:false)
-        ("SnapKit local OCR 123" as NSString).draw(at:CGPoint(x:30,y:80),withAttributes:[.font:NSFont.systemFont(ofSize:42),.foregroundColor:NSColor.black]);NSGraphicsContext.restoreGraphicsState()
-        let recognized = try await OCRService.recognize(ocrContext.makeImage()!)
-        check(recognized.contains("SnapKit") && recognized.contains("123"),"Vision OCR recognizes local synthetic fixture")
-        let fixtureContext = try ImageProcessor.context(width:1000,height:6000)
-        fixtureContext.setFillColor(NSColor.white.cgColor);fixtureContext.fill(CGRect(x:0,y:0,width:1000,height:6000))
-        NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current = NSGraphicsContext(cgContext:fixtureContext,flipped:false)
-        for row in 0..<60 {
-            let y = CGFloat(5900-row*95)
-            fixtureContext.setFillColor(NSColor(calibratedRed:0.15+Double(row%5)*0.06,green:0.3,blue:0.55,alpha:1).cgColor)
-            fixtureContext.fill(CGRect(x:30,y:y-10,width:CGFloat(8+row*7),height:60))
-            ("SnapKit fixture row \(row+1) — LOCAL TEST 12345" as NSString).draw(at:CGPoint(x:80,y:y),withAttributes:[.font:NSFont.monospacedSystemFont(ofSize:27,weight:.medium),.foregroundColor:NSColor.black])
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        if CommandLine.arguments.contains("--fixture") {try Images.data(fixtureContext.makeImage()!).write(to:URL(fileURLWithPath:"build/tests/ScrollFixture.png"),options:.atomic)}
-        let bigContext = try ImageProcessor.context(width:4000,height:3000)
-        bigContext.setFillColor(NSColor.systemBlue.cgColor);bigContext.fill(CGRect(x:0,y:0,width:4000,height:3000))
-        let big = bigContext.makeImage()!;let clock = ContinuousClock();let began = clock.now
-        let bigStyled = try await ImageProcessor.beautify(big,style:BeautyStyle(enabled:true))
-        let elapsed = began.duration(to:clock.now)
-        check(bigStyled.width == 4128 && bigStyled.height == 3128,"12 megapixel presentation export")
-        print("BENCHMARK: 12MP beautification \(elapsed)")
-        do {_ = try ImageProcessor.context(width:20000,height:20000);check(false,"oversized image refused")} catch {check(true,"100 megapixel safety limit rejects excessive allocation")}
-        check(Naming.name(template:String(repeating:"😀",count:180),app:"",title:"",date:Date(),sequence:0,prefix:"",suffix:"").utf8.count<=180,"Unicode filenames stay within byte limit")
-        if CommandLine.arguments.contains("--verify-ui-export") {
-            guard let exported = Images.load(URL(fileURLWithPath:"build/tests/UIRedactionTest.png")) else {throw SnapError(message:"UI export fixture missing")}
-            let data = try pixels(exported);let inside = (150*exported.width+200)*4;let outside = (150*exported.width+950)*4
-            check(exported.width == 1000 && exported.height == 6000,"UI export preserves full resolution")
-            check(data[inside] == 0 && data[inside+1] == 0 && data[inside+2] == 0 && data[inside+3] == 255,"UI-selected redaction flattened into exported pixels")
-            check(data[outside] == 255 && data[outside+1] == 255 && data[outside+2] == 255,"UI export preserves unedited background")
-        }
-        print("\(count) checks passed.")
+    let full = context.makeImage()!
+    let a = full.cropping(to: CGRect(x: 0, y: 0, width: 192, height: 500))!
+    let b = full.cropping(to: CGRect(x: 0, y: 300, width: 192, height: 500))!
+    let overlap = Stitcher.overlap(a, b)
+    check(overlap != nil && abs(overlap! - 200) <= 4, "scroll overlap detects 200px shared content")
+    let odd = full.cropping(to: CGRect(x: 0, y: 301, width: 192, height: 500))!
+    check(Stitcher.overlap(a, odd) == 199, "scroll overlap refines to exact native pixel offset")
+    let stitched = try Stitcher.append(a, b, overlap: 200)
+    check(
+      stitched.width == 192 && stitched.height == 800,
+      "stitched dimensions remove duplicated overlap")
+    let expected = full.cropping(to: CGRect(x: 0, y: 0, width: 192, height: 800))!
+    let stitchedPixels = try pixels(stitched)
+    let expectedPixels = try pixels(expected)
+    check(stitchedPixels == expectedPixels, "stitching preserves pixel ordering")
+    check(Stitcher.same(a, a), "end-of-scroll duplicate frame detection")
+    let solid = try ImageProcessor.context(width: 192, height: 500)
+    solid.setFillColor(NSColor.white.cgColor)
+    solid.fill(CGRect(x: 0, y: 0, width: 192, height: 500))
+    let white = solid.makeImage()!
+    check(Stitcher.overlap(white, white) == nil, "ambiguous repeated patterns rejected")
+    let redaction = Mark(
+      tool: .redact, start: CGPoint(x: 30, y: 40), end: CGPoint(x: 90, y: 100), text: "",
+      strength: 20, number: 1)
+    let redacted = try ImageProcessor.render(white, marks: [redaction])
+    let bytes = try pixels(redacted)
+    let index = (60 * redacted.width + 50) * 4
+    check(
+      bytes[index] == 0 && bytes[index + 1] == 0 && bytes[index + 2] == 0
+        && bytes[index + 3] == 255, "solid redaction replaces underlying pixels")
+    let outside = (10 * redacted.width + 10) * 4
+    check(bytes[outside] == 255, "redaction preserves outside region")
+    let png = try Images.data(redacted)
+    let roundtrip = root.appendingPathComponent("Redacted.png")
+    try png.write(to: roundtrip)
+    let encodedPixels = try pixels(Images.load(roundtrip)!)
+    let redactedPixels = try pixels(redacted)
+    check(encodedPixels == redactedPixels, "redaction survives flattened PNG export")
+    let crop = Mark(
+      tool: .crop, start: CGPoint(x: 10, y: 20), end: CGPoint(x: 110, y: 220), text: "",
+      strength: 20, number: 1)
+    let cropped = try ImageProcessor.render(white, marks: [crop])
+    check(cropped.width == 100 && cropped.height == 200, "crop dimensions")
+    let resized = try ImageProcessor.render(cropped, marks: [], width: 200)
+    check(resized.width == 200 && resized.height == 400, "resize preserves aspect ratio")
+    let styled = try ImageProcessor.beauty(
+      cropped,
+      style: BeautyStyle(
+        enabled: true, padding: 20, radius: 12, shadow: 10, background: "Paper", aspect: "1:1",
+        frame: true))
+    check(
+      styled.width == styled.height && styled.width >= 240,
+      "beautification dimensions and aspect ratio")
+    let history = HistoryService(directory: root.appendingPathComponent("History"))
+    try await history.add(white)
+    check(history.items.count == 1, "history stores internal image")
+    let saved = root.appendingPathComponent("UserSaved.png")
+    try Images.data(white).write(to: saved)
+    let internalUserFile = history.directory.appendingPathComponent(UUID().uuidString + ".png")
+    try Images.data(white).write(to: internalUserFile)
+    history.reload()
+    check(history.items.count == 1, "history ignores unowned PNGs even with UUID filenames")
+    history.clean(days: 7, now: Date().addingTimeInterval(8 * 86400))
+    check(history.items.isEmpty, "history retention removes expired captures")
+    check(
+      FileManager.default.fileExists(atPath: internalUserFile.path),
+      "retention preserves user-saved files inside history directory")
+    history.delete(HistoryItem(id: internalUserFile, date: .distantPast))
+    check(
+      FileManager.default.fileExists(atPath: internalUserFile.path),
+      "explicit history deletion requires ownership metadata")
+    check(
+      FileManager.default.fileExists(atPath: saved.path),
+      "history cleanup preserves user saved images")
+    history.delete(HistoryItem(id: saved, date: .distantPast))
+    check(
+      FileManager.default.fileExists(atPath: saved.path),
+      "history deletion rejects files outside owned directory")
+    // OCR uses only a synthetic fixture, never the user's display or clipboard.
+    let ocrContext = try ImageProcessor.context(width: 800, height: 200)
+    ocrContext.setFillColor(NSColor.white.cgColor)
+    ocrContext.fill(CGRect(x: 0, y: 0, width: 800, height: 200))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ocrContext, flipped: false)
+    ("SnapKit local OCR 123" as NSString).draw(
+      at: CGPoint(x: 30, y: 80),
+      withAttributes: [.font: NSFont.systemFont(ofSize: 42), .foregroundColor: NSColor.black])
+    NSGraphicsContext.restoreGraphicsState()
+    let recognized = try await OCRService.recognize(ocrContext.makeImage()!)
+    check(
+      recognized.contains("SnapKit") && recognized.contains("123"),
+      "Vision OCR recognizes local synthetic fixture")
+    let fixtureContext = try ImageProcessor.context(width: 1000, height: 6000)
+    fixtureContext.setFillColor(NSColor.white.cgColor)
+    fixtureContext.fill(CGRect(x: 0, y: 0, width: 1000, height: 6000))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: fixtureContext, flipped: false)
+    for row in 0..<60 {
+      let y = CGFloat(5900 - row * 95)
+      fixtureContext.setFillColor(
+        NSColor(calibratedRed: 0.15 + Double(row % 5) * 0.06, green: 0.3, blue: 0.55, alpha: 1)
+          .cgColor)
+      fixtureContext.fill(CGRect(x: 30, y: y - 10, width: CGFloat(8 + row * 7), height: 60))
+      ("SnapKit fixture row \(row+1) — LOCAL TEST 12345" as NSString).draw(
+        at: CGPoint(x: 80, y: y),
+        withAttributes: [
+          .font: NSFont.monospacedSystemFont(ofSize: 27, weight: .medium),
+          .foregroundColor: NSColor.black,
+        ])
     }
+    NSGraphicsContext.restoreGraphicsState()
+    if CommandLine.arguments.contains("--fixture") {
+      try Images.data(fixtureContext.makeImage()!).write(
+        to: URL(fileURLWithPath: "build/tests/ScrollFixture.png"), options: .atomic)
+    }
+    let bigContext = try ImageProcessor.context(width: 4000, height: 3000)
+    bigContext.setFillColor(NSColor.systemBlue.cgColor)
+    bigContext.fill(CGRect(x: 0, y: 0, width: 4000, height: 3000))
+    let big = bigContext.makeImage()!
+    let clock = ContinuousClock()
+    let began = clock.now
+    let bigStyled = try await ImageProcessor.beautify(big, style: BeautyStyle(enabled: true))
+    let elapsed = began.duration(to: clock.now)
+    check(bigStyled.width == 4128 && bigStyled.height == 3128, "12 megapixel presentation export")
+    print("BENCHMARK: 12MP beautification \(elapsed)")
+    do {
+      _ = try ImageProcessor.context(width: 20000, height: 20000)
+      check(false, "oversized image refused")
+    } catch { check(true, "100 megapixel safety limit rejects excessive allocation") }
+    check(
+      Naming.name(
+        template: String(repeating: "😀", count: 180), app: "", title: "", date: Date(), sequence: 0,
+        prefix: "", suffix: ""
+      ).utf8.count <= 180, "Unicode filenames stay within byte limit")
+    if CommandLine.arguments.contains("--verify-ui-export") {
+      guard let exported = Images.load(URL(fileURLWithPath: "build/tests/UIRedactionTest.png"))
+      else { throw SnapError(message: "UI export fixture missing") }
+      let data = try pixels(exported)
+      let inside = (150 * exported.width + 200) * 4
+      let outside = (150 * exported.width + 950) * 4
+      check(
+        exported.width == 1000 && exported.height == 6000, "UI export preserves full resolution")
+      check(
+        data[inside] == 0 && data[inside + 1] == 0 && data[inside + 2] == 0
+          && data[inside + 3] == 255, "UI-selected redaction flattened into exported pixels")
+      check(
+        data[outside] == 255 && data[outside + 1] == 255 && data[outside + 2] == 255,
+        "UI export preserves unedited background")
+    }
+    print("\(count) checks passed.")
+  }
 }

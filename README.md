@@ -17,7 +17,7 @@ The script produces a universal arm64/x86_64 app with local ad hoc signing. To p
 SNAPKIT_SIGN_IDENTITY='Apple Development' ./Scripts/build.sh
 ```
 
-This signs locally with an existing Keychain certificate; it does not enroll, purchase, provision, notarize, or publish anything. Certificate access may require macOS approval. Alternatively open `SnapKit.xcodeproj` in Xcode, choose the SnapKit scheme and your local signing identity, and run. Keep one installed copy and a consistent signing identity when granting permissions. Multiple Debug and Release copies can confuse macOS permission settings.
+This signs locally with an existing Keychain certificate; it does not enroll, purchase, provision, notarize, or publish anything. Certificate access may require macOS approval. Alternatively open `SnapKit.xcodeproj` in Xcode, choose the SnapKit scheme and your local signing identity, and run. Keep one installed copy and a consistent signing identity when granting permissions. macOS may also present a separate direct-screen-access consent dialog during display captures; that protected dialog needs your approval. Multiple Debug and Release copies can confuse macOS permission settings.
 
 SnapKit lives in the menu bar and has no persistent Dock icon or mandatory main window. Opening it again when no windows are visible opens Settings. Quit using the menu bar menu.
 
@@ -50,7 +50,7 @@ Record custom combinations in Settings → Shortcuts. Include Command, Option, o
 
 Smart Capture uses Accessibility element bounds and a window geometry fallback. Hover, press Tab for enclosing candidates, Enter or click the selected area to capture. Drag to replace a region or move the existing selection; the bottom-right handle resizes it. Arrow keys nudge; Shift increases the step. Space resumes automatic detection after manual adjustment. Unavailable UI structure falls back to manual selection.
 
-Scrolling Capture selects a region, scrolls downward by approximately half a page, waits for stable frames, and stitches overlapping content. Stop & Keep finishes; Cancel discards. Frame count is configurable (default 12, maximum 30), image height is bounded, and allocation above 100 megapixels is refused. Manual scrolling mode lets you scroll and press Add Frame yourself. Automatic scrolling requires Accessibility. Avoid sticky headers, moving content, video, and repeated patterns. Weak/ambiguous overlaps are rejected and the partial capture is discarded rather than exported as a misleading continuous image. Real-app scrolling acceptance is pending.
+Scrolling Capture selects a region, scrolls downward by approximately half a page, waits for stable frames, and stitches overlapping content. Stop & Keep finishes; Cancel discards. Frame count is configurable (default 12, maximum 30), image height is bounded, and allocation above 100 megapixels is refused. Manual scrolling mode lets you scroll and press Add Frame yourself. Automatic scrolling requires Accessibility. Avoid sticky headers, moving content, video, and repeated patterns. Weak/ambiguous overlaps are rejected and the partial capture is discarded rather than exported as a misleading continuous image. Real-app scrolling acceptance is pending a separate macOS direct-screen-access consent dialog; the first live test scrolled but rejected frames obscured by that dialog.
 
 ## Editor and presentation
 

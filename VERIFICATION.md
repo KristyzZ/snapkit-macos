@@ -15,9 +15,9 @@ This is a development milestone, not full V1 acceptance. Results below come from
 - Debug Xcode build succeeded.
 - Universal Release Xcode build succeeded; `lipo -archs` reports `x86_64 arm64`.
 - Release code signing and strict signature verification succeeded using an existing local Apple Development identity. No signing credentials are stored in the repository.
-- Final build has no source compiler warnings. Xcode emits an informational App Intents metadata warning because the app has no AppIntents dependency.
-- `./Scripts/test.sh` passes 30 deterministic checks.
-- `./Scripts/test.sh --verify-ui-export` passes 33 checks, including the actual native editor's exported fixture. The optional flag requires `build/tests/UIRedactionTest.png`, produced by the manual/UI export test below. Test artifacts are ignored and are not in Git.
+- Final universal Release rebuild and strict signature verification succeeded after the ownership guards and native-pixel overlap refinement. There are no source compiler warnings. Xcode emits an informational App Intents metadata warning because the app has no AppIntents dependency.
+- `./Scripts/test.sh` passes 34 deterministic checks.
+- `./Scripts/test.sh --verify-ui-export` passes 37 checks, including the actual native editor's exported fixture. The optional flag requires `build/tests/UIRedactionTest.png`, produced by the manual/UI export test below. Test artifacts are ignored and are not in Git.
 
 Coverage: filename substitution/sanitization, hidden/empty names, Unicode byte and length bounds, collision suffixes, preference persistence/defaults, coordinate round-trip with negative origins, incompatible workflow validation and processing-before-transfer order, overlap search, output pixel ordering, repeated-pattern rejection, end detection, solid redaction pixel replacement and PNG round-trip, crop/resize geometry, presentation dimensions, history retention/deletion boundary checks, local Vision OCR, large-image output and allocation safety limit.
 
@@ -43,15 +43,23 @@ Single local observations; no claim of statistically stable or cross-hardware pe
 | App delegate initialization | 33.9 ms | Inside `applicationDidFinishLaunching` until menu/shortcuts/history initialization finished, no window. This is a subset of launch time. |
 | Release idle CPU | 0.0% | One `ps` sample after launch, no capture active. Not a sustained profile. |
 | Release idle resident memory | 71.6 MiB | Same `ps` sample: 73,296 KiB RSS. |
-| 12 MP beautification | 85–96 ms in observed runs | Synthetic 4000 × 3000 image → 4128 × 3128 render, timed using ContinuousClock in the unoptimized native test executable. Excludes capture, PNG encoding and file write. |
-| Typical capture latency | Not measured | The running app still reports Screen Recording denied. |
+| 12 MP beautification | 85–106 ms in observed runs | Synthetic 4000 × 3000 image → 4128 × 3128 render, timed using ContinuousClock in the unoptimized native test executable. Excludes capture, PNG encoding and file write. |
+| Window capture latency | 88.8 ms | Single ScreenCaptureKit snapshot of the synthetic Preview window; 1416 × 1628 pixels. Excludes PNG encoding/write. |
 | Large-image memory | Safety bound tested, RSS not profiled | Allocations over 100 MP rejected; transient buffers mean this is not a strict process memory cap. |
 
-## Current permission blocker and unverified behavior
+## Live capture acceptance
 
-The signed Release app's own `CGPreflightScreenCaptureAccess()` and `AXIsProcessTrusted()` return false after restart. System Settings shows a SnapKit Screen Recording row enabled, but that entry has not been verified to match the running certificate-signed build. Earlier Debug/ad hoc and Release copies existed; the final running copy is the certificate-signed Release. An explicit ScreenCaptureKit shareable-content check also returned “The user declined TCCs for application, window, display capture.” A stale privacy entry is suspected, not proven. The app now uses an explicit native backend verification action, rather than treating legacy preflight as the sole authority. No TCC database, security mechanism, or global privacy settings were bypassed or reset.
+After explicit user approval, only SnapKit's stale ScreenCapture/Accessibility decisions were reset with macOS `tccutil`. The generated stale Debug app was removed because macOS kept reopening it. The exact certificate-signed Release bundle was then added through native System Settings. The running app now reports both Screen Recording and Accessibility **Granted**. Other apps' permissions were not changed.
 
-Real region/window/fullscreen/Smart capture, repeat area, overlay keyboard/multi-monitor behavior, saved capture parity, preview/drag actions, capture history lifecycle, automatic/manual scrolling in applications, and direct-app activation require further system acceptance. CUA-injected global History shortcuts did not visibly open history; registration succeeds, but actual global response is unverified and may need debugging or a manual keypress check. Launch at login has not been enabled/tested. Light Mode, Intel hardware, macOS 15, mixed-DPI monitors, missing folder/revoked permission and display hot-plug cases remain pending.
+A constrained developer check found only the exact synthetic `ScrollFixture.png` window in Preview by bundle identifier/title/window ID, captured it using ScreenCaptureKit, wrote and decoded a valid 1416 × 1628 PNG, verified a readable image pasteboard object, and added it to owned history. Result: passed, one capture took 88.8ms. Native history UI displayed the capture and its synthetic source metadata. The normal Repeat Last Area menu action added a second history item. The actual region overlay opened and Escape returned to History without adding a capture.
+
+The first automatic scrolling test moved the document but rejected overlap. Synthetic-only diagnostic frames revealed a macOS direct-screen-access consent dialog covering the document, so no continuous image was accepted. The computer-use tool explicitly disallows access to the protected UserNotificationCenter app; manual user consent is pending. The test is bounded to three frames and can be rerun after that dialog is approved. The final build coalesces render work, keeps scrolling controls away from the scroll-event target, and checks history ownership metadata. This is not counted as a successful real-app stitching test.
+
+## Remaining acceptance and permission history
+
+Earlier, the signed Release app's own `CGPreflightScreenCaptureAccess()` and `AXIsProcessTrusted()` returned false after restart. System Settings shows a SnapKit Screen Recording row enabled, but that entry has not been verified to match the running certificate-signed build. Earlier Debug/ad hoc and Release copies existed; the final running copy is the certificate-signed Release. An explicit ScreenCaptureKit shareable-content check also returned “The user declined TCCs for application, window, display capture.” A stale privacy entry is suspected, not proven. The app now uses an explicit native backend verification action, rather than treating legacy preflight as the sole authority. No TCC database was directly accessed and no security mechanism or global privacy setting was bypassed. The later, explicitly approved reset was scoped to SnapKit alone.
+
+Interactive region confirmation, fullscreen/Smart capture, mixed-DPI/multi-monitor behavior, ordinary Clipboard + Save workflow parity, preview/drag actions, manual scrolling in applications, and direct-app activation require further acceptance. Independent window capture, owned history insertion, repeat-area invocation and overlay Escape cancellation have the evidence described above. CUA-injected global History shortcuts did not visibly open history; registration succeeds, but actual global response is unverified and may need debugging or a manual keypress check. Launch at login has not been enabled/tested. Light Mode, Intel hardware, macOS 15, mixed-DPI monitors, missing folder/revoked permission and display hot-plug cases remain pending.
 
 ## Known partial implementation
 
