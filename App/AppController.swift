@@ -14,6 +14,11 @@ import SwiftUI
   var status: NSStatusItem!
   var windows: [String: NSWindow] = [:]
   var previewPanel: NSPanel?
+  var toastPanel: NSPanel?
+  var recordingPanel: NSPanel?
+  var pins: [PinPanel] = []
+  var recording: ActiveRecording?
+  var colorSampler: NSColorSampler?
   @Published var screenCaptureAvailable = CGPreflightScreenCaptureAccess()
   @Published var permissionError = ""
   @Published var notice = ""
@@ -36,14 +41,21 @@ import SwiftUI
   }
   func start() {
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    status.button?.image = NSImage(
-      systemSymbolName: "viewfinder", accessibilityDescription: Brand.name)
-    status.button?.image?.isTemplate = true
+    updateStatusIcon()
+    overlay.copiedColor = { [weak self] in self?.copiedColor($0) }
     let menu = NSMenu()
     menu.delegate = self
     status.menu = menu
     registerShortcuts()
     history.clean(days: settings.value.retention)
+  }
+  /// The menu bar icon shows when a recording is running.
+  func updateStatusIcon() {
+    status?.button?.image = NSImage(
+      systemSymbolName: recording == nil ? "viewfinder" : "record.circle.fill",
+      accessibilityDescription: recording == nil ? Brand.name : "\(Brand.name), recording")
+    status?.button?.image?.isTemplate = recording == nil
+    status?.button?.contentTintColor = recording == nil ? nil : .systemRed
   }
   func menuWillOpen(_ menu: NSMenu) { buildMenu(menu) }
   func item(
@@ -77,11 +89,37 @@ import SwiftUI
         item("Finish Scrolling Capture", symbol: "checkmark.circle") { self.stopScroll = true })
       menu.addItem(.separator())
     }
+    if recording != nil {
+      menu.addItem(
+        item("Stop Recording", symbol: "stop.circle") { Task { await self.stopRecording() } })
+      menu.addItem(.separator())
+    }
     menu.addItem(.sectionHeader(title: "Capture"))
-    for kind in CaptureKind.allCases {
+    for kind in CaptureKind.stills {
       menu.addItem(
         shortcutItem(kind.rawValue, symbol: kind.symbol, binding: kind.rawValue) { self.run(kind) })
     }
+    menu.addItem(
+      shortcutItem(
+        recording == nil ? "Record Screen" : "Stop Recording", symbol: CaptureKind.record.symbol,
+        binding: CaptureKind.record.rawValue
+      ) { self.run(.record) })
+    menu.addItem(item("Pick Color", symbol: "eyedropper") { self.pickColor() })
+    let timers = NSMenu()
+    let timerParent = NSMenuItem(
+      title: settings.value.captureDelay == 0
+        ? "Self-Timer" : "Self-Timer: \(settings.value.captureDelay) Seconds", action: nil,
+      keyEquivalent: "")
+    timerParent.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
+    timerParent.submenu = timers
+    for delay in Preferences.delays {
+      let row = item(delay == 0 ? "Off" : "\(delay) Seconds") {
+        self.settings.value.captureDelay = delay
+      }
+      row.state = settings.value.captureDelay == delay ? .on : .off
+      timers.addItem(row)
+    }
+    menu.addItem(timerParent)
     let workflows = NSMenu()
     let workflowParent = NSMenuItem(title: "Workflows", action: nil, keyEquivalent: "")
     workflowParent.image = NSImage(systemSymbolName: "bolt", accessibilityDescription: nil)
@@ -132,6 +170,13 @@ import SwiftUI
         if let image = self.lastImage ?? self.history.items.first?.image { self.edit(image) }
       })
     menu.addItem(item("Open Image in Editor…", symbol: "photo") { self.openImage() })
+    menu.addItem(
+      item("Pin Last Screenshot", symbol: "pin") {
+        if let image = self.lastImage ?? self.history.items.first?.image { self.pin(image) }
+      })
+    if !pins.isEmpty {
+      menu.addItem(item("Close Pinned Screenshots", symbol: "pin.slash") { self.closePins() })
+    }
     menu.addItem(.separator())
     menu.addItem(item("Settings…", symbol: "gearshape") { self.showSettings() })
     menu.addItem(item("Quit \(Brand.name)", symbol: "power") { NSApp.terminate(nil) })
@@ -197,6 +242,11 @@ import SwiftUI
     return screenCaptureAvailable
   }
   func run(_ kind: CaptureKind, workflow: Workflow? = nil) {
+    if kind == .record && recording != nil {
+      // Pressing the recording shortcut again stops it.
+      Task { await stopRecording() }
+      return
+    }
     if busy {
       // Pressing the scrolling shortcut again finishes the capture in progress.
       if kind == .scrolling { stopScroll = true }
@@ -228,6 +278,8 @@ import SwiftUI
       do {
         try await Task.sleep(for: .milliseconds(180))
         var kind = kind
+        var delay = settings.value.captureDelay
+        var frozen: FrozenDesktop?
         let rect: CGRect?
         if kind == .repeatArea {
           guard let last = lastArea,
@@ -246,16 +298,48 @@ import SwiftUI
             .main!
           rect = Coordinates.quartz(screen.frame)
         } else {
+          // Freeze before the overlay takes focus, so open menus are still on screen.
+          if settings.value.freezeScreen && kind != .record { frozen = await capture.freeze() }
           let selection = await overlay.select(
             kind: kind, allowsModeChange: workflow == nil,
-            captureOnRelease: settings.value.captureOnRelease)
+            captureOnRelease: settings.value.captureOnRelease, frozen: frozen,
+            magnifier: settings.value.magnifier, delay: delay)
           rect = selection?.rect
-          if let selection { kind = selection.kind }
+          if let selection {
+            kind = selection.kind
+            delay = selection.delay
+            if settings.value.captureDelay != delay { settings.value.captureDelay = delay }
+          }
         }
         guard let rect else { return }
+        if delay > 0 {
+          // Hand focus back so that menus and hover states can be set up during the countdown.
+          sourceApp?.activate()
+          try await countdown(delay, over: rect)
+        }
         try await Task.sleep(for: .milliseconds(100))
-        var image =
-          kind == .window ? try await capture.window(rect) : try await capture.capture(rect)
+        if kind == .record {
+          if recording == nil {
+            try await startRecording(rect)
+          } else {
+            toast("A recording is already running")
+          }
+          return
+        }
+        // Without a delay, the picture is the one that was frozen. Windows are captured on their
+        // own to keep clean corners, and scrolling needs the live screen.
+        let still =
+          delay == 0 && kind != .window && kind != .scrolling
+          ? frozen?.screen(containing: rect)?.crop(rect) : nil
+        frozen = nil
+        var image: CGImage
+        if let still {
+          image = still
+        } else if kind == .window {
+          image = try await capture.window(rect)
+        } else {
+          image = try await capture.capture(rect)
+        }
         if kind == .scrolling { image = try await scrolling(rect: rect, first: image) }
         lastArea = LastArea(
           rect: rect,
@@ -271,6 +355,7 @@ import SwiftUI
           case .history:
             try await history.add(image, source: source)
             history.clean(days: settings.value.retention)
+            if settings.value.searchableHistory { history.indexMissing() }
           case .copyImage: Images.copy(image)
           case .copyText:
             let text = try await OCRService.recognize(image)

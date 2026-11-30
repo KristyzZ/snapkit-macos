@@ -10,11 +10,21 @@ struct HistoryView: View {
     var items: [HistoryItem]
   }
   var groups: [Group] {
-    let visible = history.items.filter {
-      search.isEmpty || $0.source.localizedCaseInsensitiveContains(search)
-    }
+    let visible = history.items.filter { history.matches($0, search) }
     return Dictionary(grouping: visible) { Calendar.current.startOfDay(for: $0.date) }
       .map { Group(id: $0.key, items: $0.value) }.sorted { $0.id > $1.id }
+  }
+  /// The words around the match, so it is clear why a capture was found.
+  func snippet(_ text: String?, _ search: String) -> String? {
+    guard !search.isEmpty, let text,
+      let range = text.range(of: search, options: [.caseInsensitive, .diacriticInsensitive])
+    else { return nil }
+    let start =
+      text.index(range.lowerBound, offsetBy: -16, limitedBy: text.startIndex) ?? text.startIndex
+    let end = text.index(range.upperBound, offsetBy: 24, limitedBy: text.endIndex) ?? text.endIndex
+    return (start > text.startIndex ? "…" : "")
+      + text[start..<end].replacingOccurrences(of: "\n", with: " ")
+      + (end < text.endIndex ? "…" : "")
   }
   func title(_ day: Date) -> String {
     if Calendar.current.isDateInToday(day) { return "Today" }
@@ -25,8 +35,15 @@ struct HistoryView: View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("Search by app", text: $search).textFieldStyle(.plain)
+        TextField(
+          controller.settings.value.searchableHistory
+            ? "Search by app or text in the picture" : "Search by app", text: $search
+        ).textFieldStyle(.plain)
         Spacer()
+        if history.indexing {
+          ProgressView().controlSize(.small)
+          Text("Reading text…").font(.callout).foregroundStyle(.secondary)
+        }
         Text("\(history.items.count) captures").font(.callout).foregroundStyle(.secondary)
         Button {
           history.reload()
@@ -42,7 +59,7 @@ struct HistoryView: View {
           systemImage: "photo.on.rectangle.angled",
           description: Text(
             search.isEmpty
-              ? "Captures appear here while history is turned on." : "Try another app name.")
+              ? "Captures appear here while history is turned on." : "Try another word or app name.")
         ).frame(maxHeight: .infinity)
       } else {
         ScrollView {
@@ -52,7 +69,10 @@ struct HistoryView: View {
             ForEach(groups) { group in
               Section {
                 ForEach(group.items) { item in
-                  HistoryCard(controller: controller, item: item, delete: { history.delete(item) })
+                  HistoryCard(
+                    controller: controller, item: item,
+                    match: snippet(history.texts[item.id], search),
+                    delete: { history.delete(item) })
                 }
               } header: {
                 Text(title(group.id)).font(.title3.weight(.semibold))
@@ -63,11 +83,18 @@ struct HistoryView: View {
         }
       }
     }.frame(minWidth: 560, minHeight: 380)
+      .onAppear {
+        if controller.settings.value.searchableHistory { history.indexMissing() }
+      }
+      .onChange(of: history.items.count) { _, _ in
+        if controller.settings.value.searchableHistory { history.indexMissing() }
+      }
   }
 }
 struct HistoryCard: View {
   let controller: AppController
   let item: HistoryItem
+  var match: String?
   let delete: () -> Void
   @State var thumbnail: NSImage?
   @State var hovering = false
@@ -94,6 +121,9 @@ struct HistoryCard: View {
             OverlayIconButton(symbol: "text.viewfinder", help: "Extract Text") {
               with(controller.extract)
             }
+            OverlayIconButton(symbol: "pin", help: "Pin on top") {
+              with { controller.pin($0) }
+            }
             OverlayIconButton(symbol: "trash", help: "Delete from history", action: delete)
           }
         }
@@ -107,12 +137,17 @@ struct HistoryCard: View {
         Button("Copy") { with(Images.copy) }
         Button("Edit") { with(controller.edit) }
         Button("Save…") { with(controller.saveAs) }
+        Button("Pin on Top") { with { controller.pin($0) } }
         Divider()
         Button("Delete", role: .destructive, action: delete)
       }
       VStack(alignment: .leading, spacing: 1) {
         Text(item.source).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-        Text(item.date, style: .time).font(.system(size: 11)).foregroundStyle(.secondary)
+        if let match {
+          Text(match).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+        } else {
+          Text(item.date, style: .time).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
       }.padding(.horizontal, 4)
     }
     .task {
@@ -228,6 +263,11 @@ struct FloatingPreview: View {
             HStack {
               OverlayIconButton(symbol: "text.viewfinder", help: "Extract Text") {
                 controller.extract(image)
+              }
+              Spacer()
+              OverlayIconButton(symbol: "pin", help: "Pin on top") {
+                controller.pin(image)
+                dismiss()
               }
               Spacer()
               Menu {

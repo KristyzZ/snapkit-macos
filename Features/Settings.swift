@@ -123,6 +123,15 @@ struct SettingsView: View {
     Section("Selection") {
       Toggle("Capture as soon as the mouse is released", isOn: $store.value.captureOnRelease)
       note("When off, adjust the area with its handles, then press Return.")
+      Toggle("Freeze the screen while selecting", isOn: $store.value.freezeScreen)
+      Toggle("Show a magnifier next to the pointer", isOn: $store.value.magnifier)
+        .disabled(!store.value.freezeScreen)
+      note(
+        "Freezing holds menus and videos still. The magnifier works on the frozen picture; press C to copy the color under the pointer."
+      )
+      Picker("Self-timer", selection: $store.value.captureDelay) {
+        ForEach(Preferences.delays, id: \.self) { Text($0 == 0 ? "Off" : "\($0) seconds").tag($0) }
+      }
     }
     Section("Destination") {
       Picker("After capturing", selection: $store.value.save) {
@@ -194,6 +203,21 @@ struct SettingsView: View {
   @ViewBuilder var historySettings: some View {
     Section {
       Toggle("Keep capture history", isOn: $store.value.history)
+      Toggle(
+        "Search history by text in the picture",
+        isOn: Binding(
+          get: { store.value.searchableHistory },
+          set: { enabled in
+            store.value.searchableHistory = enabled
+            if enabled {
+              controller.history.indexMissing()
+            } else {
+              controller.history.removeTextIndex()
+            }
+          }))
+      note(
+        "Text is recognized on this Mac and stored beside each history capture. It is deleted with the capture, or when this is turned off."
+      )
       Stepper(
         "Keep captures for \(store.value.retention) days", value: $store.value.retention, in: 1...90)
     }
@@ -232,7 +256,7 @@ struct SettingsView: View {
     let value = workflow.wrappedValue
     TextField("Name", text: workflow.name)
     Picker("Capture", selection: workflow.capture) {
-      ForEach(CaptureKind.allCases) { Text($0.rawValue).tag($0) }
+      ForEach(CaptureKind.stills) { Text($0.rawValue).tag($0) }
     }
     Toggle("Beautify", isOn: workflow.beautify)
     if value.beautify {

@@ -15,6 +15,7 @@ struct BeautyStyle: Codable, Equatable {
   var colorHex = "#242938"
 }
 enum EditTool: String, CaseIterable, Identifiable {
+  case select = "Select"
   case crop = "Crop"
   case arrow = "Arrow"
   case rectangle = "Rectangle"
@@ -65,7 +66,7 @@ enum Backdrop {
     return [rgb(pair.0), rgb(pair.1)]
   }
 }
-struct Mark: Identifiable {
+struct Mark: Identifiable, Equatable {
   var id = UUID()
   var tool: EditTool
   var start: CGPoint
@@ -90,22 +91,19 @@ enum ImageProcessor {
     else { throw SnapError(message: "Image exceeds the 100 megapixel processing limit.") }
     return context
   }
+  /// Applies annotations in order. All coordinates refer to the original image; crops come last.
   static func render(_ original: CGImage, marks: [Mark], width: Int? = nil) throws -> CGImage {
-    var image = original
+    let size = CGRect(x: 0, y: 0, width: original.width, height: original.height)
+    let ctx = try context(width: original.width, height: original.height)
+    ctx.draw(original, in: size)
     let ciContext = CIContext(options: [.cacheIntermediates: false])
-    for mark in marks {
-      let r = mark.rect.integral.intersection(
-        CGRect(x: 0, y: 0, width: image.width, height: image.height))
-      if mark.tool == .crop {
-        if r.width > 1, r.height > 1, let crop = image.cropping(to: r) { image = crop }
-        continue
-      }
-      let ctx = try context(width: image.width, height: image.height)
-      ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    for mark in marks where mark.tool != .crop && mark.tool != .select {
+      let r = mark.rect.integral.intersection(size)
       let bottom = CGRect(
-        x: r.minX, y: CGFloat(image.height) - r.maxY, width: r.width, height: r.height)
+        x: r.minX, y: size.height - r.maxY, width: r.width, height: r.height)
       if mark.tool == .blur || mark.tool == .pixelate {
-        let input = CIImage(cgImage: image).clampedToExtent()
+        guard !r.isEmpty, let current = ctx.makeImage() else { continue }
+        let input = CIImage(cgImage: current).clampedToExtent()
         let result: CIImage?
         if mark.tool == .blur {
           let f = CIFilter.gaussianBlur()
@@ -125,74 +123,16 @@ enum ImageProcessor {
           ctx.restoreGState()
         }
       } else if mark.tool == .redact {
+        if r.isEmpty { continue }
         ctx.setFillColor(NSColor.black.cgColor)
         ctx.fill(bottom)
       } else {
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: CGFloat(image.height))
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.setStrokeColor(mark.color.color.cgColor)
-        ctx.setFillColor(mark.color.color.cgColor)
-        ctx.setLineJoin(.round)
-        ctx.setLineWidth(max(3, CGFloat(image.width) / 350))
-        ctx.setLineCap(.round)
-        switch mark.tool {
-        case .rectangle:
-          let corner = min(CGFloat(image.width) / 160, r.width / 2, r.height / 2)
-          ctx.addPath(
-            CGPath(roundedRect: r, cornerWidth: corner, cornerHeight: corner, transform: nil))
-          ctx.strokePath()
-        case .line, .arrow:
-          ctx.move(to: mark.start)
-          ctx.addLine(to: mark.end)
-          ctx.strokePath()
-          if mark.tool == .arrow {
-            let a = atan2(mark.end.y - mark.start.y, mark.end.x - mark.start.x)
-            let l = max(18, CGFloat(image.width) / 50)
-            ctx.move(
-              to: CGPoint(x: mark.end.x - l * cos(a - 0.5), y: mark.end.y - l * sin(a - 0.5)))
-            ctx.addLine(to: mark.end)
-            ctx.addLine(
-              to: CGPoint(x: mark.end.x - l * cos(a + 0.5), y: mark.end.y - l * sin(a + 0.5)))
-            ctx.strokePath()
-          }
-        case .highlight:
-          ctx.setFillColor(NSColor.systemYellow.withAlphaComponent(0.4).cgColor)
-          ctx.fill(r)
-        case .text, .number:
-          NSGraphicsContext.saveGraphicsState()
-          NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-          if mark.tool == .number {
-            let radius = max(18, CGFloat(image.width) / 70)
-            ctx.fillEllipse(
-              in: CGRect(
-                x: mark.start.x - radius, y: mark.start.y - radius, width: radius * 2,
-                height: radius * 2))
-            let text = String(mark.number) as NSString
-            let attributes: [NSAttributedString.Key: Any] = [
-              .font: NSFont.systemFont(ofSize: radius * 1.1, weight: .bold),
-              .foregroundColor: [.white, .yellow].contains(mark.color) ? NSColor.black : .white,
-            ]
-            let size = text.size(withAttributes: attributes)
-            text.draw(
-              at: CGPoint(x: mark.start.x - size.width / 2, y: mark.start.y - size.height / 2),
-              withAttributes: attributes)
-          } else {
-            (mark.text as NSString).draw(
-              at: mark.start,
-              withAttributes: [
-                .font: NSFont.systemFont(ofSize: max(18, mark.strength), weight: .semibold),
-                .foregroundColor: mark.color.color,
-              ])
-          }
-          NSGraphicsContext.restoreGraphicsState()
-        default: break
-        }
-        ctx.restoreGState()
+        draw(mark, into: ctx, imageWidth: original.width, imageHeight: original.height)
       }
-      guard let result = ctx.makeImage() else { throw SnapError(message: "Rendering failed.") }
-      image = result
     }
+    guard var image = ctx.makeImage() else { throw SnapError(message: "Rendering failed.") }
+    let crop = cropRect(marks, in: size)
+    if crop != size, let cropped = image.cropping(to: crop) { image = cropped }
     if let width, width != image.width {
       let height = max(1, Int(Double(image.height) * Double(width) / Double(image.width)))
       let ctx = try context(width: width, height: height)
@@ -201,6 +141,66 @@ enum ImageProcessor {
       image = ctx.makeImage()!
     }
     return image
+  }
+  /// The part of the original that remains after every crop.
+  static func cropRect(_ marks: [Mark], in bounds: CGRect) -> CGRect {
+    marks.filter { $0.tool == .crop }.reduce(bounds) { area, mark in
+      let next = mark.rect.integral.intersection(area)
+      return next.width > 1 && next.height > 1 ? next : area
+    }
+  }
+  private static func draw(_ mark: Mark, into ctx: CGContext, imageWidth: Int, imageHeight: Int) {
+    let r = mark.rect
+    ctx.saveGState()
+    defer { ctx.restoreGState() }
+    ctx.translateBy(x: 0, y: CGFloat(imageHeight))
+    ctx.scaleBy(x: 1, y: -1)
+    ctx.setStrokeColor(mark.color.color.cgColor)
+    ctx.setFillColor(mark.color.color.cgColor)
+    ctx.setLineJoin(.round)
+    ctx.setLineWidth(Mark.lineWidth(imageWidth: imageWidth))
+    ctx.setLineCap(.round)
+    switch mark.tool {
+    case .rectangle:
+      let corner = min(CGFloat(imageWidth) / 160, r.width / 2, r.height / 2)
+      ctx.addPath(CGPath(roundedRect: r, cornerWidth: corner, cornerHeight: corner, transform: nil))
+      ctx.strokePath()
+    case .line, .arrow:
+      ctx.move(to: mark.start)
+      ctx.addLine(to: mark.end)
+      ctx.strokePath()
+      if mark.tool == .arrow {
+        let a = atan2(mark.end.y - mark.start.y, mark.end.x - mark.start.x)
+        let l = max(18, CGFloat(imageWidth) / 50)
+        ctx.move(to: CGPoint(x: mark.end.x - l * cos(a - 0.5), y: mark.end.y - l * sin(a - 0.5)))
+        ctx.addLine(to: mark.end)
+        ctx.addLine(to: CGPoint(x: mark.end.x - l * cos(a + 0.5), y: mark.end.y - l * sin(a + 0.5)))
+        ctx.strokePath()
+      }
+    case .highlight:
+      ctx.setFillColor(NSColor.systemYellow.withAlphaComponent(0.4).cgColor)
+      ctx.fill(r)
+    case .text, .number:
+      NSGraphicsContext.saveGraphicsState()
+      defer { NSGraphicsContext.restoreGraphicsState() }
+      NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+      if mark.tool == .number {
+        let radius = Mark.numberRadius(imageWidth: imageWidth)
+        ctx.fillEllipse(in: mark.bounds(imageWidth: imageWidth))
+        let text = String(mark.number) as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+          .font: NSFont.systemFont(ofSize: radius * 1.1, weight: .bold),
+          .foregroundColor: [.white, .yellow].contains(mark.color) ? NSColor.black : .white,
+        ]
+        let size = text.size(withAttributes: attributes)
+        text.draw(
+          at: CGPoint(x: mark.start.x - size.width / 2, y: mark.start.y - size.height / 2),
+          withAttributes: attributes)
+      } else {
+        (mark.text as NSString).draw(at: mark.start, withAttributes: mark.textAttributes)
+      }
+    default: break
+    }
   }
   static func beautify(_ image: CGImage, style: BeautyStyle) async throws -> CGImage {
     try await Task.detached(priority: .userInitiated) { try beauty(image, style: style) }.value

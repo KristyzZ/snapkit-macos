@@ -93,7 +93,7 @@ extension AppController {
     }
     return panel
   }
-  private func outlinePanel(around rect: CGRect) -> NSPanel {
+  func outlinePanel(around rect: CGRect) -> NSPanel {
     let frame = Coordinates.quartz(rect).insetBy(dx: -4, dy: -4)
     let panel = NSPanel(
       contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,

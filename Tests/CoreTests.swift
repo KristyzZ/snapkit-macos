@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 
 @main struct CoreTests {
@@ -405,6 +406,8 @@ import AppKit
     let automatic = Data(#"{"manualScroll":false}"#.utf8)
     let upgraded = try JSONDecoder().decode(Preferences.self, from: automatic)
     check(!upgraded.autoScroll, "scrolling capture starts manual, including after an upgrade")
+    try await annotationChecks(white)
+    try await captureToolChecks(root: root, textFixture: ocrContext.makeImage()!)
     if CommandLine.arguments.contains("--fixture") {
       try Images.data(fixtureContext.makeImage()!).write(
         to: URL(fileURLWithPath: "build/tests/ScrollFixture.png"), options: .atomic)
@@ -444,5 +447,258 @@ import AppKit
         "UI export preserves unedited background")
     }
     print("\(count) checks passed.")
+  }
+  @MainActor static func annotationChecks(_ white: CGImage) async throws {
+    let page = CGRect(x: 0, y: 0, width: white.width, height: white.height)
+    let box = Mark(
+      tool: .rectangle, start: CGPoint(x: 20, y: 30), end: CGPoint(x: 120, y: 130), text: "",
+      strength: 20, number: 0)
+    check(
+      box.contains(CGPoint(x: 21, y: 80), tolerance: 4, imageWidth: white.width)
+        && !box.contains(CGPoint(x: 70, y: 80), tolerance: 4, imageWidth: white.width),
+      "rectangles are picked by their outline, leaving the inside drawable")
+    let line = Mark(
+      tool: .arrow, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 100, y: 100), text: "",
+      strength: 20, number: 0)
+    check(
+      line.contains(CGPoint(x: 52, y: 48), tolerance: 4, imageWidth: white.width)
+        && !line.contains(CGPoint(x: 90, y: 10), tolerance: 4, imageWidth: white.width),
+      "lines are picked along their length")
+    check(
+      box.moved(by: CGSize(width: 5, height: -5)).rect == CGRect(x: 25, y: 25, width: 100, height: 100),
+      "moving an annotation keeps its size")
+    check(
+      box.resized(.box(.topRight), to: CGPoint(x: 150, y: 200), in: page).rect
+        == CGRect(x: 20, y: 30, width: 130, height: 170),
+      "a handle resizes a rectangle")
+    check(
+      line.resized(.end, to: CGPoint(x: 40, y: 10), in: page).end == CGPoint(x: 40, y: 10),
+      "arrow ends move independently")
+    let words = Mark(
+      tool: .text, start: CGPoint(x: 10, y: 10), end: CGPoint(x: 10, y: 10), text: "Hello",
+      strength: 30, number: 0)
+    let corner = CGPoint(
+      x: words.start.x + words.textBounds.width * 2, y: words.start.y + words.textBounds.height * 2)
+    let bigger = words.resized(.textSize, to: corner, in: page)
+    check(
+      bigger.strength == 60 && bigger.textBounds.height > words.textBounds.height * 1.7,
+      "dragging the text handle changes the font size")
+
+    let model = EditorModel(image: white)
+    model.tool = .text
+    model.textSize = 28
+    model.startText(at: CGPoint(x: 20, y: 40))
+    model.type("First")
+    model.finishText()
+    check(
+      model.marks.count == 1 && model.marks[0].text == "First" && model.marks[0].strength == 28,
+      "typed text becomes an annotation at the previewed size")
+    let id = model.marks[0].id
+    model.editText(id)
+    model.type("Second")
+    model.finishText()
+    check(model.marks.count == 1 && model.marks[0].text == "Second", "placed text stays editable")
+    model.undo()
+    check(model.marks[0].text == "First", "undo restores the previous wording")
+    model.redo()
+    model.select(id)
+    model.setTextSize(52)
+    check(model.marks[0].strength == 52, "size controls change the selected text")
+    model.startText(at: CGPoint(x: 60, y: 60))
+    model.finishText()
+    check(model.marks.count == 1, "empty text is discarded")
+    model.begin()
+    let original = model.marks[0]
+    for step in 1...5 { model.replace(original.moved(by: CGSize(width: step * 10, height: 0))) }
+    model.commit()
+    model.undo()
+    check(model.marks[0].start == original.start, "one drag undoes in one step")
+    model.tool = .number
+    for x in [20, 60, 100] { model.add(start: CGPoint(x: x, y: 150), end: CGPoint(x: x, y: 150)) }
+    model.select(model.marks[1].id)
+    model.deleteSelected()
+    check(
+      model.marks.filter { $0.tool == .number }.map(\.number) == [1, 2],
+      "deleting a number renumbers the rest")
+    model.tool = .rectangle
+    check(
+      model.add(start: CGPoint(x: 5, y: 5), end: CGPoint(x: 6, y: 6)) == nil,
+      "stray clicks do not create invisible shapes")
+    model.startText(at: CGPoint(x: 10, y: 100))
+    model.type("Pending")
+    let flat = await model.flattened()
+    let flatPixels = try pixels(flat)
+    let whitePixels = try pixels(white)
+    check(
+      model.editingID == nil && flatPixels != whitePixels,
+      "export includes text that was still being typed")
+
+    // Annotations keep their place on the original when the picture is cropped.
+    let redact = Mark(
+      tool: .redact, start: CGPoint(x: 50, y: 50), end: CGPoint(x: 70, y: 70), text: "",
+      strength: 20, number: 0)
+    let crop = Mark(
+      tool: .crop, start: CGPoint(x: 40, y: 40), end: CGPoint(x: 140, y: 140), text: "",
+      strength: 20, number: 0)
+    for marks in [[redact, crop], [crop, redact]] {
+      let output = try ImageProcessor.render(white, marks: marks)
+      let data = try pixels(output)
+      let row = data.count / output.height
+      check(
+        output.width == 100 && data[20 * row + 20 * 4] == 0 && data[5 * row + 5 * 4] == 255,
+        "redaction stays aligned with a crop made \(marks[0].tool == .crop ? "before" : "after") it")
+    }
+  }
+
+  @MainActor static func captureToolChecks(root: URL, textFixture: CGImage) async throws {
+    let canvas = try ImageProcessor.context(width: 200, height: 100)
+    canvas.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+    canvas.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+    canvas.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+    canvas.fill(CGRect(x: 100, y: 0, width: 100, height: 100))
+    let snapshot = ScreenSnapshot(
+      image: canvas.makeImage()!, frame: CGRect(x: -100, y: 0, width: 100, height: 50))
+    let part = snapshot.crop(CGRect(x: -50, y: 10, width: 25, height: 20))
+    check(part?.width == 50 && part?.height == 40, "frozen crop maps points to pixels")
+    check(
+      snapshot.crop(CGRect(x: -10, y: 0, width: 40, height: 10)) == nil,
+      "frozen crop rejects areas beyond its display")
+    let red = snapshot.hex(x: 10, y: 10)
+    let blue = snapshot.hex(x: 150, y: 10)
+    check(
+      red?.hasPrefix("#F") == true && blue?.hasSuffix("FF") == true && snapshot.hex(x: 200, y: 0) == nil,
+      "pixel colors are reported as hex")
+    check(
+      NSColor(hex: "#12AB34")?.hexString == "#12AB34" && NSColor(hex: "nope") == nil,
+      "hex colors round trip")
+
+    var result: CaptureSelection?
+    let view = SelectionView(
+      frame: CGRect(x: 0, y: 0, width: 800, height: 600), screen: NSScreen.screens[0],
+      kind: .region, allowsModeChange: true, captureOnRelease: false
+    ) { result = $0 }
+    func key(_ code: UInt16) -> NSEvent {
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+        keyCode: code)!
+    }
+    view.present(CGRect(x: 10, y: 10, width: 100, height: 100), manual: true)
+    view.keyDown(with: key(17))
+    view.keyDown(with: key(17))
+    view.keyDown(with: key(36))
+    check(result?.delay == 5, "T cycles the self-timer and the selection carries it")
+
+    let old = Data(#"{"shortcuts":{"Region Capture":19}}"#.utf8)
+    let upgraded = try JSONDecoder().decode(Preferences.self, from: old)
+    check(
+      upgraded.shortcuts["Screen Recording"] == 15 && upgraded.freezeScreen
+        && upgraded.searchableHistory && upgraded.captureDelay == 0,
+      "upgrades gain the recording shortcut and new defaults")
+    let taken = try JSONDecoder().decode(
+      Preferences.self, from: Data(#"{"shortcuts":{"Region Capture":15}}"#.utf8))
+    check(
+      taken.shortcuts["Screen Recording"] == nil, "an upgrade never takes over a key already in use")
+    var cleared = Preferences()
+    cleared.shortcuts.removeValue(forKey: "Screen Recording")
+    let reloaded = try JSONDecoder().decode(
+      Preferences.self, from: JSONEncoder().encode(cleared))
+    check(reloaded.shortcuts["Screen Recording"] == nil, "a removed shortcut stays removed")
+
+    let pinned = PinPanel.size(
+      for: textFixture, scale: 2, within: CGSize(width: 400, height: 300))
+    check(
+      pinned.width <= 200 && pinned.height <= 180
+        && abs(pinned.width / pinned.height - 4) < 0.1, "pinned pictures fit the screen and keep shape")
+
+    let history = HistoryService(directory: root.appendingPathComponent("Search"))
+    try await history.add(textFixture, source: "Notes")
+    history.indexMissing()
+    await history.indexTask?.value
+    let item = history.items[0]
+    check(
+      history.matches(item, "snapkit") && history.matches(item, "notes")
+        && !history.matches(item, "zebra"), "history is searchable by app and recognized text")
+    let sidecar = item.id.deletingPathExtension().appendingPathExtension("ocr")
+    check(
+      HistoryService(directory: history.directory).texts[item.id] != nil,
+      "recognized text is kept between launches")
+    history.removeTextIndex()
+    check(
+      !FileManager.default.fileExists(atPath: sidecar.path) && history.items.count == 1,
+      "turning search off deletes the text and keeps captures")
+    let outside = root.appendingPathComponent("Outside.txt")
+    try "private".write(to: outside, atomically: true, encoding: .utf8)
+    try FileManager.default.createSymbolicLink(at: sidecar, withDestinationURL: outside)
+    history.reload()
+    check(history.texts[item.id] == nil, "linked text files are never read")
+    history.delete(item)
+    check(
+      !FileManager.default.fileExists(atPath: sidecar.path)
+        && FileManager.default.fileExists(atPath: outside.path),
+      "deleting a capture removes its text without following links")
+
+    let config = CaptureService.recordingConfiguration(
+      source: CGRect(x: 0, y: 0, width: 301, height: 201), scale: 1)
+    check(
+      config.width == 300 && config.height == 200 && !config.capturesAudio && config.showsCursor,
+      "recording uses even dimensions without audio")
+    check(
+      RecordingSession.codec(width: 1920, height: 1080) == .h264
+        && RecordingSession.codec(width: 5120, height: 2880) == .hevc,
+      "large recordings use a codec that supports them")
+    check(
+      GIFExporter.frameRate(duration: 5) == 10 && GIFExporter.frameRate(duration: 60) == 5,
+      "long GIFs use fewer frames per second")
+    let movie = root.appendingPathComponent("Synthetic.mp4")
+    try await video(movie, size: CGSize(width: 1200, height: 600), seconds: [0, 0.5, 1], end: 1.5)
+    let gif = root.appendingPathComponent("Synthetic.gif")
+    try await GIFExporter.export(movie, to: gif)
+    let source = CGImageSourceCreateWithURL(gif as CFURL, nil)!
+    let first = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+    check(
+      CGImageSourceGetCount(source) == 15 && first.width == 800 && first.height == 400,
+      "GIF export produces bounded frames")
+    let long = root.appendingPathComponent("Long.mp4")
+    try await video(long, size: CGSize(width: 64, height: 64), seconds: [0, 60], end: 61)
+    do {
+      try await GIFExporter.export(long, to: root.appendingPathComponent("Long.gif"))
+      check(false, "overlong GIF refused")
+    } catch { check(true, "GIF export refuses recordings over a minute") }
+  }
+
+  static func video(_ url: URL, size: CGSize, seconds: [Double], end: Double) async throws {
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    let input = AVAssetWriterInput(
+      mediaType: .video,
+      outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(size.width),
+        AVVideoHeightKey: Int(size.height),
+      ])
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: input,
+      sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: Int(size.width),
+        kCVPixelBufferHeightKey as String: Int(size.height),
+      ])
+    writer.add(input)
+    guard writer.startWriting() else { throw writer.error ?? SnapError(message: "writer") }
+    writer.startSession(atSourceTime: .zero)
+    for (index, second) in seconds.enumerated() {
+      while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+      var buffer: CVPixelBuffer?
+      CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
+      CVPixelBufferLockBaseAddress(buffer!, [])
+      memset(
+        CVPixelBufferGetBaseAddress(buffer!), Int32(60 + index * 70),
+        CVPixelBufferGetDataSize(buffer!))
+      CVPixelBufferUnlockBaseAddress(buffer!, [])
+      adaptor.append(buffer!, withPresentationTime: CMTime(seconds: second, preferredTimescale: 600))
+    }
+    input.markAsFinished()
+    writer.endSession(atSourceTime: CMTime(seconds: end, preferredTimescale: 600))
+    await writer.finishWriting()
+    guard writer.status == .completed else { throw writer.error ?? SnapError(message: "writer") }
   }
 }

@@ -4,6 +4,7 @@ import SwiftUI
 struct CaptureSelection {
   let rect: CGRect
   let kind: CaptureKind
+  var delay = 0
 }
 
 /// Pure selection math in view coordinates (origin bottom-left).
@@ -75,9 +76,12 @@ enum SelectionGeometry {
   private var views: [SelectionView] = []
   private var cancellation: CaptureCancellation?
   private var continuation: CheckedContinuation<CaptureSelection?, Never>?
-  func select(kind: CaptureKind, allowsModeChange: Bool, captureOnRelease: Bool) async
-    -> CaptureSelection?
-  {
+  /// Receives the hex value copied with the C key.
+  var copiedColor: (String) -> Void = { _ in }
+  func select(
+    kind: CaptureKind, allowsModeChange: Bool, captureOnRelease: Bool,
+    frozen: FrozenDesktop? = nil, magnifier: Bool = true, delay: Int = 0
+  ) async -> CaptureSelection? {
     await withCheckedContinuation { continuation in
       self.continuation = continuation
       let cancellation = CaptureCancellation { [weak self] in self?.finish(nil) }
@@ -101,9 +105,29 @@ enum SelectionGeometry {
           captureOnRelease: captureOnRelease
         ) { [weak self] result in self?.finish(result) }
         view.becameActive = { [weak self] active in
-          self?.views.filter { $0 !== active }.forEach { $0.deactivate(kind: active.kind) }
+          self?.views.filter { $0 !== active }.forEach {
+            $0.deactivate(kind: active.kind, delay: active.delay)
+          }
         }
-        panel.contentView = view
+        view.copyColor = { [weak self] hex in
+          Images.text(hex)
+          self?.finish(nil)
+          self?.copiedColor(hex)
+        }
+        view.delay = delay
+        let container = NSView(frame: view.frame)
+        if let frozen {
+          view.frozenWindows = frozen.windows
+          let id =
+            screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
+          let area = id.map { CGDisplayBounds($0) } ?? Coordinates.quartz(screen.frame)
+          if let snapshot = frozen.screen(containing: area) {
+            view.show(snapshot, behind: FrozenBackdrop(snapshot, frame: view.frame), loupe: magnifier)
+          }
+        }
+        if let backdrop = view.backdrop { container.addSubview(backdrop) }
+        container.addSubview(view)
+        panel.contentView = container
         panels.append(panel)
         views.append(view)
         panel.alphaValue = 0
@@ -136,7 +160,9 @@ enum SelectionGeometry {
 @MainActor final class SelectionToolbarModel: ObservableObject {
   @Published var kind: CaptureKind
   @Published var hasSelection = false
+  @Published var delay = 0
   let allowsModeChange: Bool
+  @Published var canPickColor = false
   var choose: (CaptureKind) -> Void = { _ in }
   var capture: () -> Void = {}
   var cancel: () -> Void = {}
@@ -147,7 +173,14 @@ enum SelectionGeometry {
 }
 struct SelectionToolbar: View {
   @ObservedObject var model: SelectionToolbarModel
-  var detects: Bool { model.kind == .smart || model.kind == .window }
+  var detects: Bool { model.kind.detects }
+  var action: String {
+    switch model.kind {
+    case .scrolling: "Start Scrolling"
+    case .record: "Start Recording"
+    default: "Capture"
+    }
+  }
   var body: some View {
     VStack(spacing: 8) {
       HStack(spacing: 6) {
@@ -180,8 +213,26 @@ struct SelectionToolbar: View {
             .font(.system(size: 12, weight: .semibold)).padding(.horizontal, 8)
         }
         Divider().frame(height: 26).padding(.horizontal, 4)
+        Button {
+          let next = (Preferences.delays.firstIndex(of: model.delay) ?? 0) + 1
+          model.delay = Preferences.delays[next % Preferences.delays.count]
+        } label: {
+          HStack(spacing: 3) {
+            Image(systemName: "timer").font(.system(size: 14))
+            if model.delay > 0 {
+              Text("\(model.delay)s").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+            }
+          }
+          .frame(width: 48, height: 28)
+          .background(
+            model.delay > 0 ? Color.accentColor.opacity(0.85) : .primary.opacity(0.12),
+            in: Capsule())
+          .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).help("Self-timer: off, 3, 5 or 10 seconds (T)")
+        .accessibilityLabel(model.delay > 0 ? "Timer \(model.delay) seconds" : "Timer off")
         Button(action: model.capture) {
-          Text(model.kind == .scrolling ? "Start Scrolling" : "Capture")
+          Text(action)
         }
         .buttonStyle(PillButtonStyle(prominent: true)).disabled(!model.hasSelection)
       }
@@ -196,6 +247,8 @@ struct SelectionToolbar: View {
           Keycap(key: "⇧", label: "Square")
           Keycap(key: "←→", label: "Nudge")
         }
+        Keycap(key: "T", label: "Timer")
+        if model.canPickColor { Keycap(key: "C", label: "Copy color") }
         Keycap(key: "esc", label: "Cancel")
       }
       .padding(.horizontal, 12).padding(.vertical, 6)
@@ -236,7 +289,16 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   private var frozen = false
   private let model: SelectionToolbarModel
   private var toolbar: NSView!
-  private var detects: Bool { kind == .smart || kind == .window }
+  private var detects: Bool { kind.detects }
+  private var snapshot: ScreenSnapshot?
+  private var loupeEnabled = false
+  private(set) var backdrop: NSView?
+  var frozenWindows: [[String: Any]]?
+  var copyColor: (String) -> Void = { _ in }
+  var delay: Int {
+    get { model.delay }
+    set { model.delay = newValue }
+  }
   override var acceptsFirstResponder: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -263,6 +325,18 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   }
   required init?(coder: NSCoder) { fatalError() }
 
+  func show(_ snapshot: ScreenSnapshot, behind backdrop: NSView, loupe: Bool) {
+    self.snapshot = snapshot
+    self.backdrop = backdrop
+    loupeEnabled = loupe
+    updateBackdrop()
+  }
+  /// Recording shows the live screen; every other mode shows the frozen picture.
+  private func updateBackdrop() {
+    backdrop?.isHidden = kind == .record
+    model.canPickColor = snapshot != nil && kind != .record
+  }
+
   private func local(_ quartz: CGRect) -> CGRect {
     Coordinates.quartz(quartz).offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
   }
@@ -277,9 +351,11 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     becameActive(self)
     refresh()
   }
-  func deactivate(kind: CaptureKind) {
+  func deactivate(kind: CaptureKind, delay: Int = 0) {
     self.kind = kind
     model.kind = kind
+    model.delay = delay
+    updateBackdrop()
     locked = false
     drag = nil
     pointer = nil
@@ -290,6 +366,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   private func change(to kind: CaptureKind) {
     self.kind = kind
     model.kind = kind
+    updateBackdrop()
     if detects || !locked {
       locked = false
       candidates = []
@@ -300,9 +377,13 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   }
   private func detect(at global: CGPoint) {
     guard detects, !frozen else { return }
-    let found = SmartCrop.candidates(
-      at: CGPoint(x: global.x, y: Coordinates.top - global.y), windowsOnly: kind == .window
+    var found = SmartCrop.candidates(
+      at: CGPoint(x: global.x, y: Coordinates.top - global.y),
+      windowsOnly: kind == .window || kind == .record,
+      in: kind == .record ? nil : frozenWindows
     ).map { local($0).intersection(bounds) }.filter { !$0.isNull && !$0.isEmpty }
+    // The whole screen is always one Tab away when recording.
+    if kind == .record && !found.contains(bounds) { found.append(bounds) }
     if found != candidates {
       candidates = found
       index = 0
@@ -417,6 +498,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       selection = SelectionGeometry.resize(original, handle: handle, to: point, in: bounds)
     case nil: break
     }
+    needsDisplay = true
   }
   override func mouseUp(with event: NSEvent) {
     let point = convert(event.locationInWindow, from: nil)
@@ -429,7 +511,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       if !locked && selection?.contains(point) == true { confirm() }
     case .create:
       if let selection, selection.width > 2, selection.height > 2 {
-        if captureOnRelease && kind != .scrolling { confirm() }
+        if captureOnRelease && kind != .scrolling && kind != .record { confirm() }
       } else {
         locked = false
         selection = nil
@@ -450,6 +532,11 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   override func keyDown(with event: NSEvent) {
     switch event.keyCode {
     case 53: cancelOperation(nil)
+    case 8:
+      if model.canPickColor, let hex = pointerPixel()?.hex { copyColor(hex) }
+    case 17:
+      let next = (Preferences.delays.firstIndex(of: delay) ?? 0) + 1
+      delay = Preferences.delays[next % Preferences.delays.count]
     case 36, 76: confirm()
     case 48:
       if !candidates.isEmpty && !locked {
@@ -480,7 +567,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   }
   func confirm() {
     if let selection, selection.width > 2, selection.height > 2 {
-      done(CaptureSelection(rect: global(selection), kind: kind))
+      done(CaptureSelection(rect: global(selection), kind: kind, delay: delay))
     }
   }
   /// Used by the documentation renderer to show a settled selection.
@@ -492,23 +579,38 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     selection = rect
   }
 
+  /// Used by the documentation renderer to show the magnifier at a fixed point.
+  func present(pointer point: CGPoint) {
+    frozen = true
+    toolbar.isHidden = false
+    locked = false
+    selection = nil
+    pointer = point
+    needsDisplay = true
+  }
+
   // MARK: Drawing
 
   override func draw(_ dirtyRect: NSRect) {
     let active = !toolbar.isHidden
-    NSColor.black.withAlphaComponent(0.34).setFill()
-    bounds.fill()
     guard let rect = selection, rect.width > 0, rect.height > 0 else {
-      if active && !detects, let pointer { drawCrosshair(at: pointer) }
+      NSColor.black.withAlphaComponent(0.34).setFill()
+      bounds.fill()
+      if active && !detects, let pointer {
+        drawCrosshair(at: pointer)
+        drawLoupe(at: pointer)
+      }
       return
     }
     let detected = !locked
     let radius: CGFloat = detected ? 10 : 0
     let hole = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current?.compositingOperation = .clear
-    hole.fill()
-    NSGraphicsContext.restoreGraphicsState()
+    // Dim everything around the selection, leaving the inside untouched.
+    let shade = NSBezierPath(rect: bounds)
+    shade.append(hole)
+    shade.windingRule = .evenOdd
+    NSColor.black.withAlphaComponent(0.34).setFill()
+    shade.fill()
     if detected {
       // Nearly transparent fill keeps the highlighted area clickable.
       NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
@@ -534,6 +636,77 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       if case .create = drag {} else { drawHandles(on: rect) }
     }
     if active { drawBadge(for: rect) }
+    // Magnify while an edge is being placed.
+    if active, let pointer {
+      switch drag {
+      case .create, .resize: drawLoupe(at: pointer)
+      default: break
+      }
+    }
+  }
+  /// The frozen pixel under the pointer, in image coordinates.
+  private func pointerPixel() -> (x: Int, y: Int, hex: String)? {
+    guard let snapshot, let pointer else { return nil }
+    let x = min(snapshot.image.width - 1, max(0, Int(pointer.x * snapshot.scale)))
+    let y = min(
+      snapshot.image.height - 1, max(0, Int((bounds.height - pointer.y) * snapshot.scale)))
+    return snapshot.hex(x: x, y: y).map { (x, y, $0) }
+  }
+  private var showsLoupe: Bool { loupeEnabled && snapshot != nil && kind != .record }
+  /// A magnified view of the pixels around the pointer, with the centre pixel's colour.
+  private func drawLoupe(at point: CGPoint) {
+    guard showsLoupe, !toolbar.frame.contains(point), let snapshot, let pixel = pointerPixel(),
+      let context = NSGraphicsContext.current?.cgContext
+    else { return }
+    let cells = 15
+    let cell: CGFloat = 8
+    let side = CGFloat(cells) * cell
+    var origin = CGPoint(x: point.x + 22, y: point.y - side - 52)
+    if origin.x + side > bounds.width - 8 { origin.x = point.x - side - 22 }
+    if origin.y < 40 { origin.y = point.y + 34 }
+    let frame = CGRect(origin: origin, size: CGSize(width: side, height: side))
+    let circle = NSBezierPath(ovalIn: frame)
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.4)
+    shadow.shadowBlurRadius = 12
+    shadow.shadowOffset = CGSize(width: 0, height: -3)
+    shadow.set()
+    NSColor.black.setFill()
+    circle.fill()
+    NSGraphicsContext.restoreGraphicsState()
+    NSGraphicsContext.saveGraphicsState()
+    circle.addClip()
+    let wanted = CGRect(
+      x: pixel.x - cells / 2, y: pixel.y - cells / 2, width: cells, height: cells)
+    let available = wanted.intersection(
+      CGRect(x: 0, y: 0, width: snapshot.image.width, height: snapshot.image.height))
+    if let part = snapshot.image.cropping(to: available) {
+      context.interpolationQuality = .none
+      context.draw(
+        part,
+        in: CGRect(
+          x: frame.minX + (available.minX - wanted.minX) * cell,
+          y: frame.maxY - (available.maxY - wanted.minY) * cell,
+          width: available.width * cell, height: available.height * cell))
+    }
+    let center = CGRect(
+      x: frame.minX + CGFloat(cells / 2) * cell, y: frame.minY + CGFloat(cells / 2) * cell,
+      width: cell, height: cell)
+    for (color, inset) in [(NSColor.black.withAlphaComponent(0.6), -1.5), (.white, -0.5)] {
+      let box = NSBezierPath(rect: center.insetBy(dx: inset, dy: inset))
+      box.lineWidth = 1
+      color.setStroke()
+      box.stroke()
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    let ring = NSBezierPath(ovalIn: frame.insetBy(dx: 0.75, dy: 0.75))
+    ring.lineWidth = 1.5
+    NSColor.white.setStroke()
+    ring.stroke()
+    let label = "\(pixel.hex)   \(Int(point.x))  \(Int(bounds.height - point.y))"
+    drawPill(
+      label, near: CGPoint(x: frame.midX - pillSize(label).width / 2, y: frame.minY - 30))
   }
   private func drawThirds(in rect: CGRect) {
     let path = NSBezierPath()
@@ -577,9 +750,11 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       color.setStroke()
       path.stroke()
     }
-    drawPill(
-      "\(Int(point.x))  \(Int(bounds.height - point.y))",
-      near: CGPoint(x: point.x + 14, y: point.y - 34))
+    if !showsLoupe {
+      drawPill(
+        "\(Int(point.x))  \(Int(bounds.height - point.y))",
+        near: CGPoint(x: point.x + 14, y: point.y - 34))
+    }
   }
   private func drawBadge(for rect: CGRect) {
     let text = "\(Int(rect.width)) × \(Int(rect.height))"
@@ -618,4 +793,18 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       at: CGPoint(x: frame.minX + 10, y: frame.midY - measured.height / 2),
       withAttributes: pillAttributes)
   }
+}
+/// The frozen picture sits in its own layer, so that moving the pointer never redraws it.
+final class FrozenBackdrop: NSView {
+  init(_ snapshot: ScreenSnapshot, frame: CGRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    layer?.contents = snapshot.image
+    layer?.contentsGravity = .resize
+  }
+  required init?(coder: NSCoder) { fatalError() }
+}
+extension CaptureKind {
+  /// Modes that highlight what is under the pointer.
+  var detects: Bool { self == .smart || self == .window || self == .record }
 }

@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-11-30 (development)
+
+- Text is typed directly on the picture, previews its size before placing, and stays editable.
+- Annotations can be selected, moved, resized, recolored, nudged and deleted; one drag undoes in one step.
+- Crops no longer shift annotations: all positions refer to the original picture.
+- The screen freezes while selecting, with a magnifier and hex color copy. Pick Color added to the menu.
+- Self-timer of 3, 5 or 10 seconds.
+- Screenshots can be pinned on top of other windows.
+- History can be searched by the text inside captures.
+- Screen recording to MP4 (no audio) with GIF export.
 
 - Scrolling back during a scrolling capture trims the extra content.
 - Scrolling capture now uses a continuous frame stream and faster alignment, so quicker scrolling is followed.

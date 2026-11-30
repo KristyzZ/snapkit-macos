@@ -26,6 +26,13 @@ This is a development milestone, not full V1 acceptance. Results below come from
 - The automatic live check passes in about 10 s.
 - Not verified: trackpad or wheel scrolling in third-party apps, the display-stream fallback for selections outside a single window, Escape during a streaming capture.
 
+## Capture tools and editable annotations (0.3.0) — 2026-11-30
+
+- `./Scripts/test.sh` passes 117 checks. New coverage: annotation hit testing, moving and resizing, text editing and undo, export while typing, crop alignment, frozen crops and pixel colors, self-timer keys, preference upgrade, history text index and its deletion without following links, recording configuration, and GIF export from a synthetic movie.
+- Signed universal Release build succeeds with no source warnings.
+- `--verify-tools` passes all 21 checks using synthetic events and SnapKit's own windows: typing, re-editing, moving and resizing annotations, delete and undo; freezing one display (about 55 ms); selection over a synthetic frozen picture; countdown; pinned picture; and a 3-second recording of an owned window saved as MP4 and exported to GIF. Editor, magnifier, pin and recording panel images were inspected.
+- Not verified: real mouse and keyboard use; recording a screen area (the check records a single owned window, so the display filter used in normal recording is untested); capturing open menus with the frozen screen or self-timer; the C key writing to the clipboard; the system color sampler; multiple displays; quitting during a recording; recording interrupted by macOS; very large displays (HEVC path).
+
 ## Environment
 
 - macOS 26.6.2, build 25G83; Apple Silicon arm64 host.

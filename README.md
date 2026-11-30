@@ -6,7 +6,7 @@
 
 <p align="center">
   A native, offline screenshot manager that lives in your Mac's menu bar.<br>
-  Capture, scroll, annotate, redact, and find it all again later.
+  Capture, scroll, record, annotate, redact, and find it all again later.
 </p>
 
 <p align="center">
@@ -25,17 +25,29 @@
 
 | | |
 |---|---|
-| **Precise selection** | Eight resize handles, size readout, crosshair, nudging with arrow keys, and a mode toolbar |
+| **Precise selection** | Frozen screen, pixel magnifier, eight resize handles, size readout, nudging with arrow keys |
 | **Smart capture** | Highlights the window or interface element under the pointer |
 | **Scrolling capture** | Scroll as far as you like while a live preview grows, or let it auto-scroll |
-| **Editor** | Crop, arrows, shapes, text, highlights, numbers, blur, pixelate and solid redaction |
+| **Screen recording** | Record an area or the whole screen to MP4, then export a GIF |
+| **Editor** | Movable, resizable annotations and editable text, plus crop, blur, pixelate and solid redaction |
 | **Beautify** | Gradient backgrounds, padding, rounded corners, shadows and window frames |
-| **History** | Private, local, searchable by app, with automatic expiry |
+| **Pin on top** | Keep a screenshot floating above your other windows |
+| **Self-timer** | Wait 3, 5 or 10 seconds before capturing |
+| **Color picker** | Copy the hex code of any pixel |
+| **History** | Private, local, searchable by app or by the text in the picture, with automatic expiry |
 | **Text extraction** | On-device OCR through Apple's Vision framework |
 | **Workflows** | Chain capture, styling, saving and opening an app behind one shortcut |
 | **Private by design** | No account, telemetry, cloud service or third-party code |
 
 ## A closer look
+
+### Freeze and magnify
+
+The screen holds still while you select, so menus, tooltips and video frames can be captured exactly as they were. A magnifier shows the pixels under the pointer and their color; press <kbd>C</kbd> to copy the hex code.
+
+<p align="center"><img src="docs/images/magnifier.png" width="520" alt="Magnifier showing pixels next to the crosshair"></p>
+
+Window Capture and anything with a self-timer capture the live screen. **Pick Color** in the menu uses the system color sampler. Freezing can be turned off in **Settings → Capture**.
 
 ### Smart capture
 
@@ -57,15 +69,28 @@ Select the scrolling content and press **Start Scrolling**. Scroll at your own p
 
 Video, animation and perfectly repeating patterns can still defeat alignment.
 
+### Screen recording
+
+Choose **Record** in the capture toolbar or **Record Screen** in the menu. Drag an area, click a window, or press <kbd>Tab</kbd> for the whole screen, then press **Start Recording**. Press **Stop** (or the shortcut again) and the MP4 lands in your save folder, with **Export GIF** one click away.
+
+- A window selection records that area of the screen; it does not follow the window if it moves.
+- No audio is recorded.
+- GIF export covers recordings up to 60 seconds, at most 800 pixels on the long side.
+
 ### Floating preview
 
-Copy, save, edit, extract text or drag the image straight into another app.
+Copy, save, edit, pin, extract text or drag the image straight into another app. A pinned picture floats above other windows; drag it anywhere, resize it from its edges, and right-click for opacity. Pinned pictures are left out of your captures.
 
 <p align="center"><img src="docs/images/preview.png" width="456" alt="Floating preview thumbnail"></p>
 
 ### Editor
 
-<img src="docs/images/editor.png" alt="Screenshot editor with annotations">
+<img src="docs/images/editor.png" alt="Screenshot editor with a selected text annotation and size preview">
+
+- **Text:** a faded preview under the pointer shows the size before you click. Type directly on the picture; <kbd>Return</kbd> finishes and <kbd>⇧</kbd> <kbd>Return</kbd> adds a line. Click placed text to edit it again.
+- **Move and resize:** drag any annotation to move it, or drag its dots to resize. Dragging the dot on text changes the font size.
+- **Change later:** color, size and strength controls apply to the selected annotation. <kbd>⌫</kbd> deletes it, arrow keys nudge it, and undo covers every change.
+- Annotations stay editable while the editor is open. Copies and saved files are flattened.
 
 Turn on **Beautify** to present a capture:
 
@@ -116,7 +141,7 @@ Grant both in **System Settings → Privacy & Security**, or from SnapKit's **Se
 
 ## Shortcuts
 
-All default shortcuts use <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>⌥</kbd> plus a number. Change them in **Settings → Shortcuts**.
+All default shortcuts use <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>⌥</kbd> plus a number, or <kbd>R</kbd> for recording. Change them in **Settings → Shortcuts**.
 
 | Key | Action | Key | Action |
 |---|---|---|---|
@@ -125,6 +150,7 @@ All default shortcuts use <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>⌥</kbd> plus a nu
 | 3 | Window Capture | 8 | Edit Last Screenshot |
 | 4 | Fullscreen Capture | 9 | Toggle copy / copy and save |
 | 5 | Repeat Last Area | 0 | Scrolling Capture (press again to finish) |
+| R | Record screen (press again to stop) | | |
 
 While selecting:
 
@@ -137,11 +163,15 @@ While selecting:
 | Arrow keys | Nudge by 1 point, or 10 with <kbd>⇧</kbd> |
 | <kbd>Tab</kbd> | Expand to the enclosing element (Smart) |
 | <kbd>Space</kbd> | Detect again |
+| <kbd>T</kbd> | Cycle the self-timer |
+| <kbd>C</kbd> | Copy the color under the pointer |
 
 ## Privacy
 
 - Everything stays on your Mac. SnapKit has no networking code of its own.
 - History is stored in `~/Library/Application Support/dev.local.snapkit/History/` and expires after seven days by default. The files are ordinary private files, not separately encrypted.
+- For text search, the words recognized in each history capture are stored beside it as plain text. They are deleted with the capture, or all at once when you turn search off in **Settings → History**.
+- The frozen screen used while selecting stays in memory and is discarded after the capture.
 - Saved screenshots go only where you choose, and history cleanup never touches them.
 - **Solid redaction** replaces pixels. Blur and pixelation are not secure. The unredacted original remains in history until it expires or you delete it.
 - ChatGPT and Discord integration copies the image and opens the app. You paste and send it yourself.
@@ -160,8 +190,14 @@ With permissions granted to the built app, this scrolls a synthetic window and c
 open -n -W build/Build/Products/Release/SnapKit.app --args --verify-live-scroll "$PWD/build/live-scroll.json"
 ```
 
+This drives the editor, frozen selection, timer, pinned picture and recorder using only SnapKit's own windows. It takes about 30 seconds and moves the pointer:
+
+```bash
+open -n -W build/Build/Products/Release/SnapKit.app --args --verify-tools "$PWD/build/tools"
+```
+
 More detail: [Architecture](ARCHITECTURE.md) · [Verification](VERIFICATION.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 ## Status
 
-Version 0.2.0, in development. Regions are limited to one display at a time. Intel hardware, macOS 15, multiple monitors and third-party apps with unusual scrolling still need testing.
+Version 0.3.0, in development. Regions are limited to one display at a time. Intel hardware, macOS 15, multiple monitors and third-party apps with unusual scrolling still need testing.
