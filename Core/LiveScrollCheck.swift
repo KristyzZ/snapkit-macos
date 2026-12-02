@@ -21,10 +21,34 @@ private final class CheckDocument: NSView {
   }
 }
 
+/// Stands in for a playing video inside the page.
+private final class PlayingPreview: NSView {
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.black.setFill()
+    bounds.fill()
+    for _ in 0..<40 {
+      NSColor(white: .random(in: 0.2...1), alpha: 1).setFill()
+      CGRect(
+        x: .random(in: 0...(bounds.width - 30)), y: .random(in: 0...(bounds.height - 12)),
+        width: 30, height: 12
+      ).fill()
+    }
+  }
+}
+
 /// Developer-only: scrolls a synthetic window owned by SnapKit, with a sticky header, and compares
-/// the stitched result against the known document. Requires Screen Recording and Accessibility.
+/// the stitched result against the known document. Requires Screen Recording.
 @MainActor enum LiveScrollCheck {
-  static func run(controller: AppController, reportURL: URL, manual: Bool = false) async {
+  private static func pixels(_ image: CGImage) throws -> (bytes: [UInt8], rowBytes: Int) {
+    let context = try ImageProcessor.context(width: image.width, height: image.height)
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    let count = context.bytesPerRow * image.height
+    let bytes = Array(
+      UnsafeBufferPointer(
+        start: context.data!.assumingMemoryBound(to: UInt8.self), count: count))
+    return (bytes, context.bytesPerRow)
+  }
+  static func run(controller: AppController, reportURL: URL) async {
     var report: [String: Any] = [:]
     let folder = reportURL.deletingLastPathComponent()
     let window = NSWindow(
@@ -35,6 +59,15 @@ private final class CheckDocument: NSView {
       let content = NSView(frame: CGRect(x: 0, y: 0, width: 520, height: 520))
       let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 520, height: 460))
       let document = CheckDocument(frame: CGRect(x: 0, y: 0, width: 520, height: 44 * 70))
+      let previews = (0..<6).map { index in
+        PlayingPreview(
+          frame: CGRect(x: 360, y: CGFloat(index) * 480 + 150, width: 150, height: 170))
+      }
+      previews.forEach(document.addSubview)
+      let playing = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+        MainActor.assumeIsolated { previews.forEach { $0.needsDisplay = true } }
+      }
+      defer { playing.invalidate() }
       scroll.documentView = document
       scroll.hasVerticalScroller = true
       let header = NSTextField(labelWithString: "Sticky header")
@@ -53,15 +86,16 @@ private final class CheckDocument: NSView {
         false, onScreenWindowsOnly: true)
       guard let target = shareable.windows.first(where: { $0.windowID == window.windowNumber })
       else { throw SnapError(message: "Check window is not shareable.") }
-      let rect = Coordinates.quartz(window.convertToScreen(content.frame))
-      let first = try await controller.capture.capture(rect, in: target)
+      // An area inset from the window, so that any offset in the capture would show.
+      let inset: CGFloat = 10
+      let rect = Coordinates.quartz(
+        window.convertToScreen(content.frame.insetBy(dx: inset, dy: 0)))
       let started = Date()
-      // The manual check scrolls part of the way, like a person would, and then presses Done.
+      // The check scrolls part of the way, like a person would, and then presses Done.
       // It scrolls quickly down, then partly back up, so that the end gets trimmed.
       let furthest: CGFloat = 2400
       let distance: CGFloat = 1500
       let person = Task {
-        guard manual else { return }
         // Capture needs a moment to activate the window and start streaming.
         try await Task.sleep(for: .milliseconds(2500))
         for offset in stride(from: CGFloat(100), through: furthest, by: 100) {
@@ -77,23 +111,38 @@ private final class CheckDocument: NSView {
         controller.stopScroll = true
       }
       defer { person.cancel() }
-      // A tiny frame limit shows that it applies only to automatic scrolling.
-      let stitched = try await controller.scrolling(
-        rect: rect, first: first, manualOverride: manual, frameLimit: manual ? 3 : 40,
-        windowOverride: target)
+      let appeared = Task { () -> Double? in
+        for _ in 0..<200 {
+          if NSApp.windows.contains(where: { $0.isVisible && $0 is CapturePanel }) {
+            return Date().timeIntervalSince(started)
+          }
+          try? await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+      }
+      let stitched = try await controller.scrolling(rect: rect, including: [target])
+      report["panelSeconds"] = await appeared.value
       report["seconds"] = Date().timeIntervalSince(started)
       try Images.data(stitched).write(
         to: folder.appendingPathComponent("LiveScroll.png"), options: .atomic)
-      let scale = Double(first.width) / 520
-      let expected = Int(
-        (manual ? 520 + Double(distance) : 60 + Double(document.frame.height)) * scale)
-      report["mode"] = manual ? "manual" : "automatic"
+      let scale = Double(stitched.width) / Double(rect.width)
+      let expected = Int((520 + Double(distance)) * scale)
       report["width"] = stitched.width
       report["height"] = stitched.height
       report["expectedHeight"] = expected
-      if manual {
-        report["scrolledPointsPerSecond"] = 4000
-        report["trimmedPoints"] = Double(furthest - distance)
+      report["scrolledPointsPerSecond"] = 4000
+      report["trimmedPoints"] = Double(furthest - distance)
+      // The first row's bar begins 20 points into the document, 10 points into the selection.
+      let data = try pixels(stitched)
+      let row = Int((60 + 18) * scale)
+      let edge = Int((20 - inset) * CGFloat(scale))
+      func isWhite(_ x: Int) -> Bool {
+        let i = row * data.rowBytes + x * 4
+        return data.bytes[i] > 240 && data.bytes[i + 1] > 240 && data.bytes[i + 2] > 240
+      }
+      report["edgeAligned"] = isWhite(edge - 3) && !isWhite(edge + 3)
+      guard isWhite(edge - 3), !isWhite(edge + 3) else {
+        throw SnapError(message: "The captured area is offset from the selection.")
       }
       guard abs(stitched.height - expected) <= 2 else {
         throw SnapError(message: "Stitched height differs from the scrolled height.")

@@ -4,7 +4,6 @@ import SwiftUI
 struct CaptureSelection {
   let rect: CGRect
   let kind: CaptureKind
-  var delay = 0
 }
 
 /// Pure selection math in view coordinates (origin bottom-left).
@@ -80,7 +79,7 @@ enum SelectionGeometry {
   var copiedColor: (String) -> Void = { _ in }
   func select(
     kind: CaptureKind, allowsModeChange: Bool, captureOnRelease: Bool,
-    frozen: FrozenDesktop? = nil, magnifier: Bool = true, delay: Int = 0
+    frozen: FrozenDesktop? = nil, magnifier: Bool = true
   ) async -> CaptureSelection? {
     await withCheckedContinuation { continuation in
       self.continuation = continuation
@@ -116,7 +115,6 @@ enum SelectionGeometry {
           self?.finish(nil)
           self?.copiedColor(hex)
         }
-        view.delay = delay
         let container = NSView(frame: view.frame)
         if let frozen {
           view.frozenWindows = frozen.windows
@@ -162,8 +160,6 @@ enum SelectionGeometry {
 @MainActor final class SelectionToolbarModel: ObservableObject {
   @Published var kind: CaptureKind
   @Published var hasSelection = false
-  @Published var delay = 0 { didSet { delayChanged() } }
-  var delayChanged: () -> Void = {}
   let allowsModeChange: Bool
   @Published var canPickColor = false
   @Published var canSelectAll = false
@@ -180,7 +176,6 @@ struct SelectionToolbar: View {
   var detects: Bool { model.kind.detects }
   var action: String {
     switch model.kind {
-    case .scrolling: "Start Scrolling"
     case .record: "Start Recording"
     default: "Capture"
     }
@@ -217,42 +212,32 @@ struct SelectionToolbar: View {
             .font(.system(size: 12, weight: .semibold)).padding(.horizontal, 8)
         }
         Divider().frame(height: 26).padding(.horizontal, 4)
-        Button {
-          let next = (Preferences.delays.firstIndex(of: model.delay) ?? 0) + 1
-          model.delay = Preferences.delays[next % Preferences.delays.count]
-        } label: {
-          HStack(spacing: 3) {
-            Image(systemName: "timer").font(.system(size: 14))
-            if model.delay > 0 {
-              Text("\(model.delay)s").font(.system(size: 11, weight: .semibold)).monospacedDigit()
-            }
+        if let hint = model.kind.dragHint {
+          // These modes begin as soon as the area has been drawn.
+          Text(hint).font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28)
+        } else {
+          Button(action: model.capture) {
+            Text(action)
           }
-          .frame(width: 48, height: 28)
-          .background(
-            model.delay > 0 ? Color.accentColor.opacity(0.85) : .primary.opacity(0.12),
-            in: Capsule())
-          .contentShape(Capsule())
+          .buttonStyle(PillButtonStyle(prominent: true)).disabled(!model.hasSelection)
         }
-        .buttonStyle(.plain).help("Self-timer: off, 3, 5 or 10 seconds (T)")
-        .accessibilityLabel(model.delay > 0 ? "Timer \(model.delay) seconds" : "Timer off")
-        Button(action: model.capture) {
-          Text(action)
-        }
-        .buttonStyle(PillButtonStyle(prominent: true)).disabled(!model.hasSelection)
       }
       .padding(.horizontal, 10).padding(.vertical, 8)
       .floatingSurface(radius: 18)
       HStack(spacing: 14) {
-        Keycap(key: "↩", label: "Capture")
         if detects {
+          Keycap(key: "↩", label: "Capture")
           Keycap(key: "⇥", label: "Expand")
           Keycap(key: "Space", label: "Detect again")
+        } else if model.kind.dragHint != nil {
+          Keycap(key: "Space", label: "Move while drawing")
         } else {
+          Keycap(key: "↩", label: "Capture")
           Keycap(key: "⇧", label: "Square")
           Keycap(key: "←→", label: "Nudge")
         }
         if model.canSelectAll { Keycap(key: "A", label: "All screens") }
-        Keycap(key: "T", label: "Timer")
         if model.canPickColor { Keycap(key: "C", label: "Copy color") }
         Keycap(key: "esc", label: "Cancel")
       }
@@ -302,14 +287,13 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   private var toolbar: NSView!
   private var detects: Bool { kind.detects }
   private var snapshot: ScreenSnapshot?
+  private var visualRegions: VisualRegions?
+  private var detecting = false
+  private var detectAgain: CGPoint?
   private var loupeEnabled = false
   private(set) var backdrop: NSView?
   var frozenWindows: [[String: Any]]?
   var copyColor: (String) -> Void = { _ in }
-  var delay: Int {
-    get { model.delay }
-    set { model.delay = newValue }
-  }
   override var acceptsFirstResponder: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -334,7 +318,6 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     toolbar = FirstMouseHostingView(rootView: SelectionToolbar(model: model))
     toolbar.isHidden = true
     addSubview(toolbar)
-    model.delayChanged = { [weak self] in self?.refresh() }
     addTrackingArea(
       NSTrackingArea(
         rect: bounds,
@@ -347,6 +330,13 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     self.backdrop = backdrop
     loupeEnabled = loupe
     updateBackdrop()
+    // Analysing the picture takes a moment, so it happens in the background.
+    Task { [weak self] in
+      let regions = await Task.detached(priority: .userInitiated) {
+        VisualRegions(image: snapshot.image, size: snapshot.frame.size)
+      }.value
+      self?.visualRegions = regions
+    }
   }
   /// Recording shows the live screen; every other mode shows the frozen picture.
   private func updateBackdrop() {
@@ -392,7 +382,6 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     defer { mirroring = false }
     kind = source.kind
     model.kind = source.kind
-    model.delay = source.delay
     updateOptions()
     locked = source.locked
     switch source.drag {
@@ -410,7 +399,8 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     self.kind = kind
     model.kind = kind
     updateOptions()
-    if detects || !locked {
+    // These modes start from a freshly drawn area, so an earlier selection is cleared.
+    if detects || !locked || kind.dragHint != nil {
       locked = false
       candidates = []
       selection = nil
@@ -426,17 +416,52 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     window?.makeFirstResponder(self)
     refresh()
   }
+  /// Looks for what is under the pointer without making the screen wait on the other app.
   private func detect(at global: CGPoint) {
     guard detects, !frozen else { return }
-    var found = SmartCrop.candidates(
-      at: CGPoint(x: global.x, y: Coordinates.top - global.y),
-      windowsOnly: kind == .window || kind == .record,
-      in: kind == .record ? nil : frozenWindows
-    ).map { local($0).intersection(area) }.filter { !$0.isNull && !$0.isEmpty }
+    // A lookup in progress is repeated for the newest position when it finishes.
+    if detecting {
+      detectAgain = global
+      return
+    }
+    detecting = true
+    let quartz = CGPoint(x: global.x, y: Coordinates.top - global.y)
+    let only = kind == .window || kind == .record
+    let windows = kind == .record ? nil : frozenWindows
+    let asked = kind
+    Task { [weak self] in
+      let lookup = await Task.detached(priority: .userInitiated) {
+        SmartCrop.lookup(at: quartz, windowsOnly: only, in: windows)
+      }.value
+      guard let self else { return }
+      self.detecting = false
+      if let next = self.detectAgain {
+        self.detectAgain = nil
+        self.detect(at: next)
+        return
+      }
+      guard self.kind == asked, !self.locked, !self.toolbar.isHidden else { return }
+      self.show(lookup, at: quartz)
+    }
+  }
+  private func show(_ lookup: SmartCrop.Lookup, at quartz: CGPoint) {
+    // Blocks found in the frozen picture fill in where the app describes only large areas.
+    var visual: [CGRect] = []
+    if kind == .smart, let regions = visualRegions, let window = lookup.window {
+      let origin = Coordinates.quartz(screenFrame).origin
+      let inside = CGPoint(x: quartz.x - origin.x, y: quartz.y - origin.y)
+      let bounds = window.offsetBy(dx: -origin.x, dy: -origin.y)
+      visual = regions.regions(at: inside, within: bounds).map {
+        $0.offsetBy(dx: origin.x, dy: origin.y)
+      }
+    }
+    let found = SmartCrop.merge(lookup, visual: visual)
+      .map { local($0).intersection(area) }.filter { !$0.isNull && !$0.isEmpty }
     // The whole screen is always one Tab away when recording.
-    if kind == .record && !found.contains(bounds) { found.append(bounds) }
-    if found != candidates {
-      candidates = found
+    var choices = found
+    if kind == .record && !choices.contains(bounds) { choices.append(bounds) }
+    if choices != candidates {
+      candidates = choices
       index = 0
     }
     selection = candidates.indices.contains(index) ? candidates[index] : nil
@@ -572,8 +597,10 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       // A plain click accepts the highlighted element; in manual modes it clears nothing.
       if !locked && selection?.contains(point) == true { confirm() }
     case .create:
-      if let selection, selection.width > 2, selection.height > 2 {
-        if captureOnRelease && kind != .scrolling && kind != .record { confirm() }
+      // A slip of the mouse must not start scrolling or reading text from a tiny area.
+      let minimum: CGFloat = kind == .scrolling ? 40 : kind == .text ? 8 : 2
+      if let selection, selection.width > minimum, selection.height > minimum {
+        if kind.dragHint != nil || (captureOnRelease && kind != .record) { confirm() }
       } else {
         locked = false
         selection = nil
@@ -601,9 +628,6 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
       claim()
       locked = true
       selection = area
-    case 17:
-      let next = (Preferences.delays.firstIndex(of: delay) ?? 0) + 1
-      delay = Preferences.delays[next % Preferences.delays.count]
     case 36, 76: confirm()
     case 48:
       if !candidates.isEmpty && !locked {
@@ -634,7 +658,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
   }
   func confirm() {
     if let selection, selection.width > 2, selection.height > 2 {
-      done(CaptureSelection(rect: global(selection), kind: kind, delay: delay))
+      done(CaptureSelection(rect: global(selection), kind: kind))
     }
   }
   /// Used by the documentation renderer to show a settled selection.
@@ -875,4 +899,14 @@ final class FrozenBackdrop: NSView {
 extension CaptureKind {
   /// Modes that highlight what is under the pointer.
   var detects: Bool { self == .smart || self == .window || self == .record }
+}
+extension CaptureKind {
+  /// Modes that act the moment a drag is released, so no Capture button is shown.
+  var dragHint: String? {
+    switch self {
+    case .scrolling: "Drag to start"
+    case .text: "Drag to extract"
+    default: nil
+    }
+  }
 }

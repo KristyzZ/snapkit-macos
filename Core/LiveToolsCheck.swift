@@ -117,6 +117,7 @@ import SwiftUI
       let sample = try DocsRenderer.image(DemoChartCard(), width: 780)
       try await editor(controller, sample, directory)
       try await selection(controller, directory)
+      try await interfaceElements(directory)
       try await displays(controller)
       try await extras(controller, sample, directory)
       try await recording(controller, directory)
@@ -267,15 +268,50 @@ import SwiftUI
     }
   }
 
+  /// Asks Accessibility about a SnapKit window with ordinary controls, from a background thread
+  /// as Smart Capture does, and expects the control rather than the whole window.
+  private static func interfaceElements(_ directory: URL) async throws {
+    let window = NSWindow(
+      contentRect: CGRect(x: 0, y: 0, width: 700, height: 460),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let content = NSView(frame: CGRect(x: 0, y: 0, width: 700, height: 460))
+    let button = NSButton(title: "Sample button", target: nil, action: nil)
+    button.frame = CGRect(x: 250, y: 200, width: 180, height: 40)
+    let field = NSTextField(string: "Sample text field")
+    field.frame = CGRect(x: 60, y: 90, width: 280, height: 30)
+    content.addSubview(button)
+    content.addSubview(field)
+    window.contentView = content
+    window.center()
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    await pause(900)
+    defer { window.orderOut(nil) }
+    guard AXIsProcessTrusted() else {
+      results["accessibilityGranted"] = false
+      return
+    }
+    let inScreen = window.convertToScreen(button.convert(button.bounds, to: nil))
+    let target = Coordinates.quartz(inScreen)
+    let started = ProcessInfo.processInfo.systemUptime
+    let found = await Task.detached {
+      SmartCrop.lookup(at: CGPoint(x: target.midX, y: target.midY), includingOwnWindows: true)
+    }.value
+    results["accessibilityLookupMilliseconds"] = (ProcessInfo.processInfo.systemUptime - started) * 1000
+    let frame = Coordinates.quartz(window.frame)
+    expect(
+      found.window.map { abs($0.width - frame.width) < 2 } == true, "the window is found under the pointer")
+    expect(
+      found.elements.first.map { abs($0.width - target.width) < 6 && abs($0.height - target.height) < 6 }
+        == true,
+      "a described control is found instead of the whole window")
+    await snapshot(window, directory, "interface-elements")
+  }
+
   private static func extras(_ controller: AppController, _ sample: CGImage, _ directory: URL)
     async throws
   {
-    let clock = ContinuousClock()
-    let started = clock.now
-    guard let screen = NSScreen.main else { return }
-    try await controller.countdown(2, over: Coordinates.quartz(screen.frame))
-    let elapsed = started.duration(to: clock.now)
-    expect(elapsed > .seconds(2) && elapsed < .seconds(4), "countdown waits for its delay")
     let pin = controller.pin(sample)
     await pause(800)
     expect(pin.isVisible && pin.level == .floating, "pinned picture floats")

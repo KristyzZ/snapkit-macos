@@ -360,8 +360,7 @@ import AppKit
     let old = Data(#"{"save":true,"retention":30,"scrollLimit":12}"#.utf8)
     let migrated = try JSONDecoder().decode(Preferences.self, from: old)
     check(
-      migrated.save && migrated.retention == 30 && migrated.scrollFrames == 60
-        && migrated.workflows.count == 4,
+      migrated.save && migrated.retention == 30 && migrated.workflows.count == 4,
       "older preferences keep stored values and gain new defaults")
     // Drive the real selection view with synthetic events; no window is shown.
     var result: CaptureSelection?
@@ -403,9 +402,26 @@ import AppKit
     check(
       result?.kind == .region && result?.rect.size == CGSize(width: 400, height: 350),
       "Return confirms the selection with its mode")
-    let automatic = Data(#"{"manualScroll":false}"#.utf8)
-    let upgraded = try JSONDecoder().decode(Preferences.self, from: automatic)
-    check(!upgraded.autoScroll, "scrolling capture starts manual, including after an upgrade")
+    let former = Data(#"{"save":true,"autoScroll":true,"scrollFrames":20}"#.utf8)
+    let upgraded = try JSONDecoder().decode(Preferences.self, from: former)
+    check(upgraded.save, "removed auto-scroll settings do not disturb the others")
+    var started: [CaptureSelection] = []
+    let scroller = SelectionView(
+      frame: CGRect(x: 0, y: 0, width: 1000, height: 700), screen: NSScreen.screens[0],
+      kind: .scrolling, allowsModeChange: true, captureOnRelease: false
+    ) { if let value = $0 { started.append(value) } }
+    func release(_ from: CGPoint, _ to: CGPoint) {
+      scroller.mouseDown(with: mouse(.leftMouseDown, from.x, from.y))
+      scroller.mouseDragged(with: mouse(.leftMouseDragged, to.x, to.y))
+      scroller.mouseUp(with: mouse(.leftMouseUp, to.x, to.y))
+    }
+    release(CGPoint(x: 100, y: 100), CGPoint(x: 120, y: 110))
+    check(started.isEmpty && scroller.selection == nil, "a tiny slip does not start scrolling")
+    release(CGPoint(x: 100, y: 100), CGPoint(x: 500, y: 500))
+    check(
+      started.count == 1 && started[0].kind == .scrolling
+        && started[0].rect.size == CGSize(width: 400, height: 400),
+      "releasing the drag starts scrolling capture")
     try await annotationChecks(white)
     try await captureToolChecks(root: root, textFixture: ocrContext.makeImage()!)
     if CommandLine.arguments.contains("--fixture") {
@@ -607,17 +623,42 @@ import AppKit
         context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
         keyCode: code)!
     }
-    view.present(CGRect(x: 10, y: 10, width: 100, height: 100), manual: true)
-    view.keyDown(with: key(17))
-    view.keyDown(with: key(17))
-    view.keyDown(with: key(36))
-    check(result?.delay == 5, "T cycles the self-timer and the selection carries it")
+    var oldPrefs = Preferences()
+    oldPrefs.workflows = [Workflow(name: "Old", capture: .region), Workflow(name: "Kept", capture: .smart)]
+    let encoded = String(decoding: try JSONEncoder().encode(oldPrefs), as: UTF8.self)
+      .replacingOccurrences(of: "Region Capture", with: "Repeat Last Area")
+    let migratedWorkflows = try JSONDecoder().decode(Preferences.self, from: Data(encoded.utf8))
+    check(
+      migratedWorkflows.workflows.map(\.capture) == [.region, .smart],
+      "workflows saved with the removed Repeat mode keep working as Region")
+    var extracted: [CaptureSelection] = []
+    let reader = SelectionView(
+      frame: CGRect(x: 0, y: 0, width: 1000, height: 700), screen: NSScreen.screens[0],
+      kind: .text, allowsModeChange: true, captureOnRelease: false
+    ) { if let value = $0 { extracted.append(value) } }
+    func sweep(_ from: CGPoint, _ to: CGPoint) {
+      reader.mouseDown(with: NSEvent.mouseEvent(
+        with: .leftMouseDown, location: from, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+      reader.mouseDragged(with: NSEvent.mouseEvent(
+        with: .leftMouseDragged, location: to, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+      reader.mouseUp(with: NSEvent.mouseEvent(
+        with: .leftMouseUp, location: to, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!)
+    }
+    sweep(CGPoint(x: 100, y: 100), CGPoint(x: 103, y: 104))
+    check(extracted.isEmpty, "a tiny drag does not extract text")
+    sweep(CGPoint(x: 100, y: 100), CGPoint(x: 400, y: 160))
+    check(
+      extracted.count == 1 && extracted[0].kind == .text,
+      "releasing the drag extracts text without a Capture button")
 
     let old = Data(#"{"shortcuts":{"Region Capture":19}}"#.utf8)
     let upgraded = try JSONDecoder().decode(Preferences.self, from: old)
     check(
       upgraded.shortcuts["Screen Recording"] == 15 && upgraded.freezeScreen
-        && upgraded.searchableHistory && upgraded.captureDelay == 0,
+        && upgraded.searchableHistory,
       "upgrades gain the recording shortcut and new defaults")
     let taken = try JSONDecoder().decode(
       Preferences.self, from: Data(#"{"shortcuts":{"Region Capture":15}}"#.utf8))
@@ -683,6 +724,9 @@ import AppKit
     check(
       CGImageSourceGetCount(source) == 15 && first.width == 800 && first.height == 400,
       "GIF export produces bounded frames")
+    try movingContentChecks()
+    try repeatingListChecks()
+    try smartCaptureChecks()
     try await trimChecks(root: root)
     try desktopChecks()
     let long = root.appendingPathComponent("Long.mp4")
@@ -691,6 +735,229 @@ import AppKit
       try await GIFExporter.export(long, to: root.appendingPathComponent("Long.gif"))
       check(false, "overlong GIF refused")
     } catch { check(true, "GIF export refuses recordings over a minute") }
+  }
+
+  /// A dark video grid, like a streaming site, where some previews keep playing while scrolling.
+  @MainActor static func movingContentChecks() throws {
+    let width = 1560
+    let view = 990
+    let pageHeight = 6000
+    var seed: UInt64 = 7
+    func random(_ limit: Int) -> Int {
+      seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return Int((seed >> 33) % UInt64(limit))
+    }
+    func fill(_ context: CGContext, _ rect: CGRect, _ gray: CGFloat, height: Int) {
+      context.setFillColor(CGColor(gray: gray, alpha: 1))
+      context.fill(
+        CGRect(x: rect.minX, y: CGFloat(height) - rect.maxY, width: rect.width, height: rect.height))
+    }
+    func art(_ context: CGContext, _ tile: CGRect, height: Int) {
+      for _ in 0..<60 {
+        let w = 20 + random(120)
+        let h = 10 + random(70)
+        fill(
+          context,
+          CGRect(
+            x: Int(tile.minX) + random(Int(tile.width) - w),
+            y: Int(tile.minY) + random(Int(tile.height) - h), width: w, height: h),
+          CGFloat(random(100)) / 100, height: height)
+      }
+    }
+    let page = try ImageProcessor.context(width: width, height: pageHeight)
+    fill(page, CGRect(x: 0, y: 0, width: width, height: pageHeight), 0.06, height: pageHeight)
+    var tiles: [(rect: CGRect, column: Int, row: Int)] = []
+    for row in 0..<13 {
+      for column in 0..<3 {
+        let tile = CGRect(x: 30 + column * 510, y: 40 + row * 450, width: 480, height: 270)
+        tiles.append((tile, column, row))
+        art(page, tile, height: pageHeight)
+        for line in 0..<3 {
+          fill(
+            page,
+            CGRect(
+              x: Int(tile.minX) + 60, y: Int(tile.maxY) + 18 + line * 34,
+              width: 150 + random(260), height: 14), 0.8, height: pageHeight)
+        }
+      }
+    }
+    let full = page.makeImage()!
+    /// The viewport at one scroll position, with the outer columns' previews showing new content.
+    func frame(_ offset: Int, animated columns: Set<Int>) throws -> CGImage {
+      let context = try ImageProcessor.context(width: width, height: view)
+      context.draw(
+        full.cropping(to: CGRect(x: 0, y: offset, width: width, height: view))!,
+        in: CGRect(x: 0, y: 0, width: width, height: view))
+      for tile in tiles where tile.row % 2 == 1 && columns.contains(tile.column) {
+        let moved = tile.rect.offsetBy(dx: 0, dy: CGFloat(-offset))
+        if moved.maxY > 0 && moved.minY < CGFloat(view) {
+          context.saveGState()
+          context.clip(
+            to: CGRect(
+              x: moved.minX, y: CGFloat(view) - moved.maxY, width: moved.width, height: moved.height))
+          art(context, moved, height: view)
+          context.restoreGState()
+        }
+      }
+      return context.makeImage()!
+    }
+    for (name, columns) in [("one playing preview", Set([0])), ("two playing previews", Set([0, 2]))] {
+      var composer = ScrollComposer(first: try frame(0, animated: columns))
+      var lost = 0
+      var offset = 0
+      for step in [90, 140, 210, 60, 330, 180, 250, 120, 400, 160, 75, 290] {
+        offset += step
+        let outcome = composer.add(try frame(offset, animated: columns))
+        if outcome != .appended(step) {
+          lost += 1
+        }
+      }
+      check(lost == 0 && composer.height == view + offset, "scrolling follows a page with \(name)")
+      let back = composer.add(try frame(offset - 200, animated: columns))
+      check(back == .rewound(200), "scrolling back is followed with \(name)")
+    }
+    var still = ScrollComposer(first: try frame(0, animated: [0, 2]))
+    let replay = try frame(0, animated: [0, 2])
+    _ = still.add(replay)
+    check(still.height == view, "playing previews alone add nothing")
+    let clock = ContinuousClock()
+    let first = try frame(400, animated: [0])
+    let second = try frame(640, animated: [0])
+    var timed = ScrollComposer(first: first)
+    let began = clock.now
+    for _ in 0..<5 {
+      _ = timed.add(second)
+      _ = timed.add(first)
+    }
+    print("BENCHMARK: ten alignments 1560x990 \(began.duration(to: clock.now))")
+  }
+
+  /// A list whose rows nearly repeat, with a playing box, tempts stitching across gaps.
+  @MainActor static func repeatingListChecks() throws {
+    let width = 1000
+    let view = 1040
+    func frame(_ offset: Int, seed: Int) throws -> CGImage {
+      let context = try ImageProcessor.context(width: width, height: view)
+      NSGraphicsContext.saveGraphicsState()
+      defer { NSGraphicsContext.restoreGraphicsState() }
+      NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+      NSColor.white.setFill()
+      CGRect(x: 0, y: 0, width: width, height: view).fill()
+      for row in 0..<120 {
+        let y = view - 120 - row * 88 + offset - 44
+        guard y > -88 && y < view else { continue }
+        NSColor(calibratedHue: CGFloat(row % 11) / 11, saturation: 0.5, brightness: 0.8, alpha: 1)
+          .setFill()
+        CGRect(x: 20, y: y, width: 60 + (row * 106) % 380, height: 44).fill()
+        ("Synthetic scroll row \(row + 1)" as NSString).draw(
+          at: CGPoint(x: 500, y: y + 4),
+          withAttributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 30, weight: .medium),
+            .foregroundColor: NSColor.black,
+          ])
+      }
+      for box in 0..<12 {
+        let top = box * 960 + 300 - offset
+        let area = CGRect(x: 720, y: view - 120 - top - 340, width: 280, height: 340)
+        NSColor.black.setFill()
+        area.intersection(CGRect(x: 0, y: 0, width: width, height: view - 120)).fill()
+        for index in 0..<40 {
+          NSColor(white: CGFloat((index * 37 + seed * 53) % 80 + 20) / 100, alpha: 1).setFill()
+          CGRect(
+            x: 720 + CGFloat((index * 71 + seed * 29) % 220),
+            y: area.minY + CGFloat((index * 43 + seed * 61) % 320), width: 60, height: 22
+          ).intersection(CGRect(x: 0, y: 0, width: width, height: view - 120)).fill()
+        }
+      }
+      NSColor.darkGray.setFill()
+      CGRect(x: 0, y: view - 120, width: width, height: 120).fill()
+      return context.makeImage()!
+    }
+    let first = try frame(0, seed: 1)
+    var wrong: [Int] = []
+    for (seed, jump) in stride(from: 900, through: 3600, by: 44).enumerated() {
+      var composer = ScrollComposer(first: first)
+      if composer.add(try frame(jump, seed: seed + 2)) != .unreliable { wrong.append(jump) }
+    }
+    check(wrong.isEmpty, "gaps in a repeating list are never stitched over \(wrong)")
+    var idle = ScrollComposer(first: first)
+    let outcomes = try (2..<8).map { idle.add(try frame(0, seed: $0)) }
+    check(
+      outcomes.allSatisfy { $0 == .unchanged } && idle.height == view,
+      "a playing box on a still page is not reported as lost")
+    var moving = ScrollComposer(first: first)
+    var missed: [Int] = []
+    var offset = 0
+    for (seed, step) in [200, 200, 400, 120, 300, 88, 176, 500, 200, 60].enumerated() {
+      offset += step
+      if moving.add(try frame(offset, seed: seed + 2)) != .appended(step) { missed.append(step) }
+    }
+    check(missed.isEmpty, "a repeating list with a playing box is followed exactly \(missed)")
+  }
+
+  /// Blocks found in the picture itself, for apps that describe nothing smaller than a window.
+  @MainActor static func smartCaptureChecks() throws {
+    let width = 1000
+    let height = 700
+    let context = try ImageProcessor.context(width: width, height: height)
+    func fill(_ rect: CGRect, _ gray: CGFloat) {
+      context.setFillColor(CGColor(gray: gray, alpha: 1))
+      context.fill(CGRect(x: rect.minX, y: CGFloat(height) - rect.maxY, width: rect.width, height: rect.height))
+    }
+    fill(CGRect(x: 0, y: 0, width: width, height: height), 0.15)
+    let window = CGRect(x: 100, y: 50, width: 800, height: 600)
+    fill(window, 0.97)
+    fill(CGRect(x: 100, y: 50, width: 180, height: 600), 0.88)
+    for row in 0..<6 {
+      fill(CGRect(x: 120, y: 120 + row * 40, width: 110 - (row % 3) * 20, height: 12), 0.35)
+    }
+    let card = CGRect(x: 340, y: 100, width: 300, height: 200)
+    fill(card.insetBy(dx: -1.5, dy: -1.5), 0.6)
+    fill(card, 1)
+    for line in 0..<5 {
+      fill(CGRect(x: 360, y: 130 + line * 30, width: 260 - (line % 2) * 90, height: 12), 0.2)
+    }
+    let picture = CGRect(x: 340, y: 360, width: 520, height: 240)
+    fill(picture, 0.45)
+    for index in 0..<30 {
+      fill(
+        CGRect(x: 350 + (index * 53) % 480, y: 372 + (index * 37) % 200, width: 40, height: 26),
+        CGFloat((index * 17) % 90 + 5) / 100)
+    }
+    let clock = ContinuousClock()
+    let began = clock.now
+    let regions = VisualRegions(image: context.makeImage()!, size: CGSize(width: width, height: height))
+    print("BENCHMARK: visual blocks for 1000x700 points \(began.duration(to: clock.now))")
+    let onText = regions.regions(at: CGPoint(x: 400, y: 136), within: window)
+    check(
+      !onText.isEmpty && onText.allSatisfy { window.contains($0) && $0 != window }
+        && onText[0].area < card.area,
+      "blocks under the pointer are smaller than the window, smallest first")
+    check(
+      zip(onText, onText.dropFirst()).allSatisfy { $0.area <= $1.area },
+      "blocks are ordered from small to large")
+    let onPicture = regions.regions(at: CGPoint(x: 500, y: 480), within: window)
+    check(
+      onPicture.contains { VisualRegions.overlap($0, picture) > 0.85 },
+      "a picture is found as one block")
+    let sidebar = regions.regions(at: CGPoint(x: 150, y: 124), within: window)
+    check(
+      !sidebar.isEmpty && sidebar.allSatisfy { $0.maxX < card.minX },
+      "blocks do not run across from the sidebar into the content")
+
+    let lookup = SmartCrop.Lookup(elements: [CGRect(x: 110, y: 60, width: 780, height: 580)], window: window)
+    let merged = SmartCrop.merge(lookup, visual: onPicture)
+    check(
+      merged.first.map { $0.area < window.area * 0.5 } == true && merged.last == window,
+      "a large described area is refined by blocks from the picture")
+    let described = SmartCrop.Lookup(
+      elements: [CGRect(x: 400, y: 100, width: 120, height: 40), CGRect(x: 380, y: 90, width: 400, height: 300)],
+      window: window)
+    let kept = SmartCrop.merge(described, visual: onPicture)
+    check(
+      kept.first == described.elements[0] && kept.count == 3,
+      "small described elements are used as they are")
+    check(SmartCrop.merge(SmartCrop.Lookup(), visual: onPicture).isEmpty, "nothing under the pointer gives no choices")
   }
 
   static func trimChecks(root: URL) async throws {
@@ -744,16 +1011,6 @@ import AppKit
       straddling.width == 200 && straddling.height == 80, "an area can straddle two displays")
     check(desktop.crop(CGRect(x: 600, y: 0, width: 10, height: 10)) == nil, "areas off every display are refused")
 
-    let screens: [(id: UInt32, frame: CGRect)] = [(1, left.frame), (2, right.frame)]
-    let wide = LastArea(
-      rect: CGRect(x: 150, y: 50, width: 100, height: 40), display: 1,
-      layout: screens.map(\.frame))
-    check(
-      wide.fits(screens) && !wide.fits([screens[0]]),
-      "repeating a wide area needs the same displays")
-    let old = try JSONDecoder().decode(
-      LastArea.self, from: Data(#"{"rect":[[10,10],[20,20]],"display":1}"#.utf8))
-    check(old.fits(screens), "previously saved areas still repeat")
 
     // Two real selection views standing in for two side-by-side displays.
     let main = NSScreen.screens[0]

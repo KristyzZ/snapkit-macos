@@ -26,6 +26,28 @@ This is a development milestone, not full V1 acceptance. Results below come from
 - The automatic live check passes in about 10 s.
 - Not verified: trackpad or wheel scrolling in third-party apps, the display-stream fallback for selections outside a single window, Escape during a streaming capture.
 
+## Self-timer and Repeat removed, Extract Text, Smart Capture — 2026-12-02
+
+- `./Scripts/test.sh` passes 154 checks, including text extraction on release, blocks found in a synthetic window picture (about 28 ms for 1000 × 700 points), and the choice between described elements and visual blocks.
+- `--verify-tools` passes, including an Accessibility lookup of a SnapKit control from a background thread (about 12 ms) that returned the control, not its window. `--verify-live-scroll` passed three times with playing content and an inset selection.
+- Not verified: Smart Capture in any third-party app (the reported ones were not available to test), Extract Text with a real mouse drag, and whether turning on Chromium and Electron accessibility has the expected effect. Visual blocks are heuristic and untested on real interfaces.
+
+## Scrolling in a browser: offset, startup and moving content — 2026-12-01
+
+- Reported from real use in a browser: the capture was offset from the selection, the panel took about 2 s, and capture kept losing its place on a page with playing previews.
+- Scrolling now streams the selected display area instead of cropping a window stream. The suspected cause of the offset (window-stream geometry differing from the window frame) was not reproduced; the new path uses region-capture geometry.
+- `./Scripts/test.sh` passes 148 checks, including synthetic pages with one and two playing previews, a still page with a playing box, and a repeating list that must not be stitched across gaps.
+- `--verify-live-scroll` passed with an inset selection, confirming horizontal alignment, and the panel appeared within about 50 ms of capture starting. With playing content added to the sample page it then failed, which led to the matching changes.
+- The final matching code was NOT checked live: the Mac was locked. Replaying frames traced from a failed live run gave the exact expected height.
+- Not verified: the browser page from the report.
+
+## Manual-only scrolling capture — 2026-12-01
+
+- `./Scripts/test.sh` passes 140 checks, including that releasing a drag starts scrolling capture, a tiny drag does not, and old auto-scroll preferences are ignored.
+- Signed universal Release build succeeds.
+- `--verify-live-scroll` passes on an owned window (4040 px, scrolled down and partly back). `--verify-tools` passes.
+- Not verified: releasing a real mouse drag to start capture, and scrolling in third-party apps.
+
 ## Multiple displays and trimming (0.4.0) — 2026-11-30
 
 - `./Scripts/test.sh` passes 138 checks, including text typefaces, restyling with undo and the remembered choice. Rendered samples of all five typefaces were inspected.

@@ -129,9 +129,6 @@ struct SettingsView: View {
       note(
         "Freezing holds menus and videos still. The magnifier works on the frozen picture; press C to copy the color under the pointer."
       )
-      Picker("Self-timer", selection: $store.value.captureDelay) {
-        ForEach(Preferences.delays, id: \.self) { Text($0 == 0 ? "Off" : "\($0) seconds").tag($0) }
-      }
     }
     Section("Multiple Displays") {
       Picker("Fullscreen Capture includes", selection: $store.value.fullscreenAllDisplays) {
@@ -157,15 +154,6 @@ struct SettingsView: View {
         Text("PNG").tag("png")
         Text("JPEG").tag("jpg")
       }.pickerStyle(.segmented)
-    }
-    Section("Scrolling Capture") {
-      Toggle("Start with auto-scroll", isOn: $store.value.autoScroll)
-      Stepper(
-        "Auto-scroll limit: \(store.value.scrollFrames) frames", value: $store.value.scrollFrames,
-        in: 5...150, step: 5)
-      note(
-        "Scroll as far as you like, then press Done. Auto-scroll can also be switched on during a capture and needs Accessibility access."
-      )
     }
   }
   @ViewBuilder var shortcutSettings: some View {
@@ -323,7 +311,7 @@ struct SettingsView: View {
     }
     Section {
       status("Accessibility", granted: AXIsProcessTrusted(), optional: true)
-      note("Enables element detection in Smart Capture and automatic scrolling.")
+      note("Enables element detection in Smart Capture.")
       HStack {
         Button("Refresh") { permissionRefresh.toggle() }
         Button("Open System Settings") { openPrivacy("Privacy_Accessibility") }
