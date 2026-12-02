@@ -27,16 +27,15 @@
 |---|---|
 | **Precise selection** | Frozen screen, pixel magnifier, eight resize handles, size readout, nudging with arrow keys |
 | **Smart capture** | Highlights the window or interface element under the pointer |
-| **Scrolling capture** | Scroll as far as you like while a live preview grows, or let it auto-scroll |
+| **Scrolling capture** | Drag over an area, then scroll as far as you like while a live preview grows |
 | **Screen recording** | Record an area or the whole screen to MP4, trim it, then export a GIF |
 | **Multiple displays** | Drag a selection across screens, or capture all of them at once |
 | **Editor** | Movable, resizable annotations and editable text, plus crop, blur, pixelate and solid redaction |
 | **Beautify** | Gradient backgrounds, padding, rounded corners, shadows and window frames |
 | **Pin on top** | Keep a screenshot floating above your other windows |
-| **Self-timer** | Wait 3, 5 or 10 seconds before capturing |
 | **Color picker** | Copy the hex code of any pixel |
 | **History** | Private, local, searchable by app or by the text in the picture, with automatic expiry |
-| **Text extraction** | On-device OCR through Apple's Vision framework |
+| **Text extraction** | Drag over words and they open as text at once, with no screenshot kept; on-device OCR through Apple's Vision framework |
 | **Workflows** | Chain capture, styling, saving and opening an app behind one shortcut |
 | **Private by design** | No account, telemetry, cloud service or third-party code |
 
@@ -48,7 +47,7 @@ The screen holds still while you select, so menus, tooltips and video frames can
 
 <p align="center"><img src="docs/images/magnifier.png" width="520" alt="Magnifier showing pixels next to the crosshair"></p>
 
-Window Capture and anything with a self-timer capture the live screen. **Pick Color** in the menu uses the system color sampler. Freezing can be turned off in **Settings → Capture**.
+Window Capture takes the live window. **Pick Color** in the menu uses the system color sampler. Freezing can be turned off in **Settings → Capture**.
 
 ### Two or more displays
 
@@ -60,23 +59,32 @@ Window Capture and anything with a self-timer capture the live screen. **Pick Co
 
 ### Smart capture
 
-Hover to highlight, click to capture. Press <kbd>Tab</kbd> to grow the selection to the enclosing element, or drag to draw your own.
+Hover to highlight, click to capture. Press <kbd>Tab</kbd> to grow the selection to the next larger part, or drag to draw your own.
+
+Smart capture uses what the app says about its own interface, and where an app describes only a large area it looks at the picture itself to find a smaller block: a card, an image, a paragraph, a sidebar. That second step also works without Accessibility access, but it is a best guess from edges and spacing, so it can pick a block you did not intend. Tab walks outwards through the alternatives.
+
+SnapKit asks apps built on Chromium or Electron to describe their contents, as screen readers do. That stays on until the app is quit and can make that app a little slower.
 
 <img src="docs/images/smart.png" alt="Smart capture highlighting an element">
 
 ### Scrolling capture
 
-Select the scrolling content and press **Start Scrolling**. Scroll at your own pace, as far as you like, then press **Done**.
+Choose **Scroll** and drag over the scrolling content. Capture starts as soon as you release the mouse. When the panel appears, scroll at your own pace, as far as you like, then press **Done**.
 
 <img src="docs/images/scrolling.png" alt="Scrolling capture panel with a live preview">
 
 - Fixed headers, footers and sidebars inside the selection are recognised, so bars appear once.
 - Scrolled too far? Scroll back up and the extra part is removed. Scroll down again to continue.
 - Frames are streamed continuously, so brisk scrolling is followed. A jump of nearly a whole selection height between frames can still lose it; a taller selection allows faster scrolling.
-- Switch on **Auto-scroll** to have SnapKit scroll for you and stop at the end of the page.
+- Exactly the area you drew is captured, as it appears on screen, so keep other windows from covering it.
+- Playing videos and animated pictures are tolerated while the rest of the selection gives enough to line up on.
 - If it loses its place, scroll back a little and capture resumes. Frames already captured are kept.
 
-Video, animation and perfectly repeating patterns can still defeat alignment.
+A selection filled mostly with video, or with perfectly repeating patterns, can still defeat alignment.
+
+### Extract text
+
+Choose **Text**, drag over the words, and let go. They are read on your Mac, copied to the clipboard and opened in a text window. No picture is saved, copied or added to history.
 
 ### Screen recording
 
@@ -146,7 +154,7 @@ SNAPKIT_SIGN_IDENTITY='Apple Development' ./Scripts/build.sh
 | Permission | Needed for |
 |---|---|
 | Screen Recording | All capture. Required. |
-| Accessibility | Element detection in Smart Capture and automatic scrolling. Optional. |
+| Accessibility | Element detection in Smart Capture. Optional. |
 
 Grant both in **System Settings → Privacy & Security**, or from SnapKit's **Settings → Permissions**. macOS may ask you to relaunch the app.
 
@@ -160,8 +168,7 @@ All default shortcuts use <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>⌥</kbd> plus a nu
 | 2 | Region Capture | 7 | Capture History |
 | 3 | Window Capture | 8 | Edit Last Screenshot |
 | 4 | Fullscreen Capture | 9 | Toggle copy / copy and save |
-| 5 | Repeat Last Area | 0 | Scrolling Capture (press again to finish) |
-| R | Record screen (press again to stop) | | |
+| 0 | Scrolling Capture (press again to finish) | R | Record screen (press again to stop) |
 
 While selecting:
 
@@ -175,7 +182,6 @@ While selecting:
 | <kbd>Tab</kbd> | Expand to the enclosing element (Smart) |
 | <kbd>Space</kbd> | Detect again |
 | <kbd>A</kbd> | Select all displays |
-| <kbd>T</kbd> | Cycle the self-timer |
 | <kbd>C</kbd> | Copy the color under the pointer |
 
 ## Privacy
@@ -196,13 +202,13 @@ While selecting:
 
 Tests use synthetic images and temporary storage. They never read your screen or clipboard.
 
-With permissions granted to the built app, this scrolls a synthetic window and checks the stitched result. It moves the pointer for about ten seconds (add `--manual` after the report path to check hand scrolling instead):
+With Screen Recording granted to the built app, this scrolls a synthetic window down and partly back, then checks the stitched result:
 
 ```bash
 open -n -W build/Build/Products/Release/SnapKit.app --args --verify-live-scroll "$PWD/build/live-scroll.json"
 ```
 
-This drives the editor, frozen selection, timer, pinned picture and recorder using only SnapKit's own windows. It takes about 30 seconds and moves the pointer:
+This drives the editor, frozen selection, Accessibility lookup, pinned picture and recorder using only SnapKit's own windows. It takes about 30 seconds and moves the pointer:
 
 ```bash
 open -n -W build/Build/Products/Release/SnapKit.app --args --verify-tools "$PWD/build/tools"

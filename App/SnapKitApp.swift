@@ -51,8 +51,7 @@ import SwiftUI
     {
       Task {
         await LiveScrollCheck.run(
-          controller: controller, reportURL: URL(fileURLWithPath: CommandLine.arguments[flag + 1]),
-          manual: CommandLine.arguments.contains("--manual"))
+          controller: controller, reportURL: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
       }
     }
     if let flag = CommandLine.arguments.firstIndex(of: "--verify-fixture-cancellation"),
@@ -62,15 +61,6 @@ import SwiftUI
         await DevelopmentChecks.captureFixture(
           controller: controller, reportURL: URL(fileURLWithPath: CommandLine.arguments[flag + 1]),
           cancelCheck: true)
-      }
-    }
-    if let flag = CommandLine.arguments.firstIndex(of: "--verify-fixture-scrolling"),
-      CommandLine.arguments.count > flag + 1
-    {
-      Task {
-        await DevelopmentChecks.captureFixture(
-          controller: controller, reportURL: URL(fileURLWithPath: CommandLine.arguments[flag + 1]),
-          scroll: true)
       }
     }
     if let flag = CommandLine.arguments.firstIndex(of: "--verify-fixture-capture"),

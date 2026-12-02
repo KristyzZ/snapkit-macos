@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Removed the self-timer and Repeat Last Area. Workflows saved with Repeat Last Area become Region Capture.
+- Extract Text acts the moment the drag is released and opens the text only; no screenshot, history entry or saved file is made.
+- Smart Capture no longer waits on slow apps, asks Chromium and Electron apps to describe themselves, and finds smaller blocks in the picture when an app describes only a large area.
+
+- Scrolling capture starts as soon as the area is drawn; the Start Scrolling button is gone.
+- Removed auto-scroll and its settings. You scroll, SnapKit follows.
+- Fixed scrolling captures being offset from the selection, which was seen in a browser.
+- The scrolling panel opens at once instead of waiting for the page to settle.
+- Playing videos and animated pictures no longer make capture lose its place as easily.
+- Loose matches that could stitch a repeating page at the wrong place are now refused.
+
 ## 0.4.0 — 2026-11-30 (development)
 
 - Selections can be dragged across displays and adjusted from any of them; A selects all.

@@ -112,122 +112,44 @@ enum Coordinates {
     config.capturesAudio = false
     return config
   }
-  func scrollingWindow(for rect: CGRect) async throws -> SCWindow? {
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      false, onScreenWindowsOnly: true)
-    let windows =
-      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-      as? [[String: Any]] ?? []
-    for info in windows {
-      guard info[kCGWindowLayer as String] as? Int == 0,
-        info[kCGWindowOwnerPID as String] as? Int != Int(getpid()),
-        let bounds = info[kCGWindowBounds as String] as? [String: Any],
-        let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), frame.contains(rect),
-        let id = info[kCGWindowNumber as String] as? UInt32,
-        let window = content.windows.first(where: { $0.windowID == id })
-      else { continue }
-      return window
-    }
-    return nil
-  }
-
-  func capture(_ rect: CGRect, in window: SCWindow) async throws -> CGImage {
-    guard window.frame.contains(rect) else {
-      throw SnapError(message: "The scrolling region no longer fits inside its window.")
-    }
-    let filter = SCContentFilter(desktopIndependentWindow: window)
-    let scale = CGFloat(filter.pointPixelScale)
-    let config = SCStreamConfiguration()
-    config.showsCursor = false
-    config.ignoreShadowsSingleWindow = true
-    guard window.frame.width * scale * window.frame.height * scale <= 100_000_000 else {
-      throw SnapError(message: "The source window exceeds the 100 megapixel capture limit.")
-    }
-    config.width = Int(window.frame.width * scale)
-    config.height = Int(window.frame.height * scale)
-    let image = try await SCScreenshotManager.captureImage(
-      contentFilter: filter, configuration: config)
-    let crop = CGRect(
-      x: (rect.minX - window.frame.minX) * scale,
-      y: (rect.minY - window.frame.minY) * scale, width: rect.width * scale,
-      height: rect.height * scale
-    ).integral
-    guard let result = image.cropping(to: crop) else {
-      throw SnapError(message: "Cannot crop the selected scrolling content.")
-    }
-    return result
-  }
-
-  /// A running stream of the region, cropped from its window when one contains it.
-  func scrollSource(_ rect: CGRect, in window: SCWindow?) async throws -> ScrollFrameSource {
-    let config = SCStreamConfiguration()
-    if let window {
-      guard window.frame.contains(rect) else {
-        throw SnapError(message: "The scrolling region no longer fits inside its window.")
-      }
-      let filter = SCContentFilter(desktopIndependentWindow: window)
-      let scale = CGFloat(filter.pointPixelScale)
-      guard window.frame.width * scale * window.frame.height * scale <= 100_000_000 else {
-        throw SnapError(message: "The source window exceeds the 100 megapixel capture limit.")
-      }
-      config.ignoreShadowsSingleWindow = true
-      config.width = Int(window.frame.width * scale)
-      config.height = Int(window.frame.height * scale)
-      let source = ScrollFrameSource(
-        crop: CGRect(
-          x: (rect.minX - window.frame.minX) * scale,
-          y: (rect.minY - window.frame.minY) * scale, width: rect.width * scale,
-          height: rect.height * scale
-        ).integral)
-      try await source.start(filter: filter, configuration: config)
-      return source
-    }
+  /// A running stream of exactly the selected area, using the same geometry as a region capture.
+  /// `windows` lets developer checks show only SnapKit's own sample windows.
+  func scrollSource(_ rect: CGRect, including windows: [SCWindow]? = nil) async throws
+    -> ScrollFrameSource
+  {
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)
     guard let display = content.displays.first(where: { $0.frame.contains(rect) }) else {
       throw SnapError(message: "Select a scrolling area within one display.")
     }
-    let own = content.applications.filter {
-      $0.processID == ProcessInfo.processInfo.processIdentifier
+    let filter: SCContentFilter
+    if let windows {
+      filter = SCContentFilter(display: display, including: windows)
+    } else {
+      let own = content.applications.filter {
+        $0.processID == ProcessInfo.processInfo.processIdentifier
+      }
+      filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
     }
-    let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
     let scale = CGFloat(filter.pointPixelScale)
+    let config = SCStreamConfiguration()
     config.sourceRect = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
     config.width = Int(rect.width * scale)
     config.height = Int(rect.height * scale)
-    let source = ScrollFrameSource(crop: nil)
+    let source = ScrollFrameSource()
     try await source.start(filter: filter, configuration: config)
     return source
   }
-
-  func activateScrollingWindow(_ window: SCWindow) {
-    guard let owner = window.owningApplication else { return }
-    NSRunningApplication(processIdentifier: owner.processID)?.activate(options: [])
-    guard AXIsProcessTrusted() else { return }
-    var value: CFTypeRef?
-    let app = AXUIElementCreateApplication(owner.processID)
-    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
-      let windows = value as? [AXUIElement]
-    else { return }
-    for candidate in windows {
-      var position: CFTypeRef?
-      var size: CFTypeRef?
-      AXUIElementCopyAttributeValue(candidate, kAXPositionAttribute as CFString, &position)
-      AXUIElementCopyAttributeValue(candidate, kAXSizeAttribute as CFString, &size)
-      guard let position, let size, CFGetTypeID(position) == AXValueGetTypeID(),
-        CFGetTypeID(size) == AXValueGetTypeID()
+  /// Brings the application under the selected area forward, so that it is ready to scroll.
+  func activateApplication(at point: CGPoint) {
+    for info in SmartCrop.windowList() {
+      guard info[kCGWindowLayer as String] as? Int == 0,
+        let pid = info[kCGWindowOwnerPID as String] as? Int, pid != Int(getpid()),
+        let bounds = info[kCGWindowBounds as String] as? [String: Any],
+        let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), frame.contains(point)
       else { continue }
-      var origin = CGPoint.zero
-      var dimensions = CGSize.zero
-      AXValueGetValue(position as! AXValue, .cgPoint, &origin)
-      AXValueGetValue(size as! AXValue, .cgSize, &dimensions)
-      if abs(origin.x - window.frame.minX) < 3 && abs(origin.y - window.frame.minY) < 3
-        && abs(dimensions.width - window.frame.width) < 3
-        && abs(dimensions.height - window.frame.height) < 3
-      {
-        AXUIElementPerformAction(candidate, kAXRaiseAction as CFString)
-        break
-      }
+      NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
+      return
     }
   }
 
@@ -269,23 +191,42 @@ enum Coordinates {
 }
 extension CGRect { var area: CGFloat { isNull ? 0 : width * height } }
 enum SmartCrop {
-  /// Candidates under a Quartz point, innermost first. The selection overlay covers the screen, so
-  /// Accessibility is asked about the window's own application rather than the system-wide element.
+  /// What lies under a point, in Quartz points: the interface elements the app describes, from
+  /// the innermost outwards, and the window they sit in.
+  struct Lookup {
+    var elements: [CGRect] = []
+    var window: CGRect?
+  }
   static func windowList() -> [[String: Any]] {
     CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]] ?? []
   }
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var prepared = Set<pid_t>()
+  /// Apps built on Chromium or Electron describe their contents only after being asked to. This
+  /// is the same request assistive tools make; it lasts until that app is quit.
+  private static func prepare(_ app: AXUIElement, pid: pid_t) {
+    lock.lock()
+    let isNew = prepared.insert(pid).inserted
+    lock.unlock()
+    if isNew {
+      AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+  }
   /// Passing the window list from the moment of freezing also finds menus that have since closed.
-  static func candidates(
-    at point: CGPoint, windowsOnly: Bool = false, in frozen: [[String: Any]]? = nil
-  ) -> [CGRect] {
+  /// This may wait on the other app, so call it away from the main thread.
+  static func lookup(
+    at point: CGPoint, windowsOnly: Bool = false, in frozen: [[String: Any]]? = nil,
+    includingOwnWindows: Bool = false
+  ) -> Lookup {
     let windows = frozen ?? windowList()
     // Normal windows, plus open pop-up menus when the screen is frozen.
     let levels: Set<Int> =
       frozen == nil ? [0] : [0, Int(CGWindowLevelForKey(.popUpMenuWindow))]
     var target: (pid: pid_t, frame: CGRect)?
     for window in windows {
-      guard let pid = window[kCGWindowOwnerPID as String] as? Int, pid != Int(getpid()),
+      guard let pid = window[kCGWindowOwnerPID as String] as? Int,
+        includingOwnWindows || pid != Int(getpid()),
         levels.contains(window[kCGWindowLayer as String] as? Int ?? -1),
         let dict = window[kCGWindowBounds as String] as? [String: Any],
         let rect = CGRect(dictionaryRepresentation: dict as CFDictionary), rect.contains(point)
@@ -293,41 +234,65 @@ enum SmartCrop {
       target = (pid_t(pid), rect)
       break
     }
-    guard let target else { return [] }
-    var results: [CGRect] = []
-    if !windowsOnly && AXIsProcessTrusted() {
-      let app = AXUIElementCreateApplication(target.pid)
-      AXUIElementSetMessagingTimeout(app, 0.2)
-      var element: AXUIElement?
-      if AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success
-      {
-        var current = element
-        for _ in 0..<14 {
-          guard let node = current else { break }
-          var p: CFTypeRef?
-          var s: CFTypeRef?
-          AXUIElementCopyAttributeValue(node, kAXPositionAttribute as CFString, &p)
-          AXUIElementCopyAttributeValue(node, kAXSizeAttribute as CFString, &s)
-          if let p, let s, CFGetTypeID(p) == AXValueGetTypeID(),
-            CFGetTypeID(s) == AXValueGetTypeID()
-          {
-            var origin = CGPoint.zero
-            var size = CGSize.zero
-            AXValueGetValue(p as! AXValue, .cgPoint, &origin)
-            AXValueGetValue(s as! AXValue, .cgSize, &size)
-            let rect = CGRect(origin: origin, size: size).intersection(target.frame)
-            if rect.width > 24 && rect.height > 16 && !results.contains(rect) {
-              results.append(rect)
-            }
-          }
-          var parent: CFTypeRef?
-          AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parent)
-          current = parent.map { $0 as! AXUIElement }
+    guard let target else { return Lookup() }
+    var result = Lookup(elements: [], window: target.frame)
+    guard !windowsOnly && AXIsProcessTrusted() else { return result }
+    let app = AXUIElementCreateApplication(target.pid)
+    AXUIElementSetMessagingTimeout(app, 0.3)
+    prepare(app, pid: target.pid)
+    var element: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success
+    else { return result }
+    var current = element
+    for _ in 0..<14 {
+      guard let node = current else { break }
+      var p: CFTypeRef?
+      var s: CFTypeRef?
+      AXUIElementCopyAttributeValue(node, kAXPositionAttribute as CFString, &p)
+      AXUIElementCopyAttributeValue(node, kAXSizeAttribute as CFString, &s)
+      if let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() {
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &origin)
+        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        let rect = CGRect(origin: origin, size: size).intersection(target.frame)
+        if rect.width > 24 && rect.height > 16 && !result.elements.contains(rect) {
+          result.elements.append(rect)
         }
       }
+      var parent: CFTypeRef?
+      AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parent)
+      current = parent.map { $0 as! AXUIElement }
     }
-    if !results.contains(target.frame) { results.append(target.frame) }
-    return results
+    return result
+  }
+  /// Orders the choices from the smallest part to the whole window. Interface elements are used
+  /// when one of them is a small part of the window. Otherwise the app has not described anything
+  /// finer than a large area, and blocks found in the picture itself take over.
+  static func merge(_ lookup: Lookup, visual: [CGRect]) -> [CGRect] {
+    guard let window = lookup.window else { return [] }
+    let elements = lookup.elements.filter { $0 != window }
+    var choices: [CGRect]
+    if let first = elements.first, first.area <= window.area * 0.35 {
+      choices = elements
+    } else {
+      let ceiling = elements.first?.area ?? window.area * 0.9
+      choices = (visual.filter { $0.area < ceiling * 0.98 } + elements).sorted {
+        $0.area < $1.area
+      }
+    }
+    var unique: [CGRect] = []
+    for choice in choices where !unique.contains(where: { VisualRegions.overlap($0, choice) > 0.92 }) {
+      unique.append(choice)
+    }
+    unique.append(window)
+    return unique
+  }
+  /// Candidates under a Quartz point, innermost first.
+  static func candidates(
+    at point: CGPoint, windowsOnly: Bool = false, in frozen: [[String: Any]]? = nil
+  ) -> [CGRect] {
+    merge(lookup(at: point, windowsOnly: windowsOnly, in: frozen), visual: [])
   }
 }
 enum OCRService {

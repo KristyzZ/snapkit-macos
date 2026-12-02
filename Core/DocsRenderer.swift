@@ -100,7 +100,6 @@ import SwiftUI
           page.cropping(to: CGRect(x: 0, y: offset, width: page.width, height: 900))!)
       }
       let progress = ScrollProgress()
-      progress.canAutomate = true
       progress.frames = composer.frames
       progress.height = composer.height
       progress.status = "Scroll back to trim, or press Done to finish."

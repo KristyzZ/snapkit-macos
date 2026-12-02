@@ -6,7 +6,6 @@ import ScreenCaptureKit
 /// Streams the scrolling region continuously, so fast scrolling leaves intermediate frames to align
 /// against. Frames arrive only when the content changes and stay in memory only briefly.
 final class ScrollFrameSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-  private let crop: CGRect?
   private let lock = NSLock()
   private let queue = DispatchQueue(label: "dev.local.snapkit.scroll", qos: .userInteractive)
   private var pending: [CGImage] = []
@@ -14,9 +13,6 @@ final class ScrollFrameSource: NSObject, SCStreamOutput, SCStreamDelegate, @unch
   private var arrived = ContinuousClock.now
   private var failure: Error?
   private var stream: SCStream?
-
-  /// `crop` is in output pixels with a top-left origin.
-  init(crop: CGRect?) { self.crop = crop }
 
   func start(filter: SCContentFilter, configuration: SCStreamConfiguration) async throws {
     configuration.pixelFormat = kCVPixelFormatType_32BGRA
@@ -57,7 +53,7 @@ final class ScrollFrameSource: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         as? [[SCStreamFrameInfo: Any]],
       let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
       let buffer = CMSampleBufferGetImageBuffer(sample),
-      let image = Self.copy(buffer, crop: crop)
+      let image = Self.copy(buffer)
     else { return }
     lock.withLock {
       newest = image
@@ -71,32 +67,27 @@ final class ScrollFrameSource: NSObject, SCStreamOutput, SCStreamDelegate, @unch
       }
     }
   }
-  /// Copies the cropped pixels so the stream can reuse its buffer immediately.
-  private static func copy(_ buffer: CVPixelBuffer, crop: CGRect?) -> CGImage? {
+  /// Copies the pixels so the stream can reuse its buffer immediately.
+  private static func copy(_ buffer: CVPixelBuffer) -> CGImage? {
     CVPixelBufferLockBaseAddress(buffer, .readOnly)
     defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
     guard let base = CVPixelBufferGetBaseAddress(buffer),
       let space = CGColorSpace(name: CGColorSpace.sRGB)
     else { return nil }
-    let full = CGRect(
-      x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
-    let area = (crop ?? full).intersection(full)
-    guard area.width >= 1, area.height >= 1, crop == nil || area.size == crop!.size else {
-      return nil
-    }
+    let width = CVPixelBufferGetWidth(buffer)
+    let height = CVPixelBufferGetHeight(buffer)
+    guard width > 0, height > 0 else { return nil }
     let stride = CVPixelBufferGetBytesPerRow(buffer)
-    let rowBytes = Int(area.width) * 4
-    var data = Data(count: rowBytes * Int(area.height))
+    let rowBytes = width * 4
+    var data = Data(count: rowBytes * height)
     data.withUnsafeMutableBytes { target in
-      for row in 0..<Int(area.height) {
-        memcpy(
-          target.baseAddress! + row * rowBytes,
-          base + (Int(area.minY) + row) * stride + Int(area.minX) * 4, rowBytes)
+      for row in 0..<height {
+        memcpy(target.baseAddress! + row * rowBytes, base + row * stride, rowBytes)
       }
     }
     guard let provider = CGDataProvider(data: data as CFData) else { return nil }
     return CGImage(
-      width: Int(area.width), height: Int(area.height), bitsPerComponent: 8, bitsPerPixel: 32,
+      width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
       bytesPerRow: rowBytes, space: space,
       bitmapInfo: CGBitmapInfo(
         rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),

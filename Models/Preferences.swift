@@ -11,10 +11,14 @@ enum CaptureKind: String, CaseIterable, Codable, Identifiable {
   case window = "Window Capture"
   case fullscreen = "Fullscreen Capture"
   case scrolling = "Scrolling Capture"
-  case repeatArea = "Repeat Last Area"
   case text = "Extract Text"
   case record = "Screen Recording"
   var id: String { rawValue }
+  /// Workflows saved with a mode that no longer exists fall back to a region.
+  init(from decoder: Decoder) throws {
+    let raw = try decoder.singleValueContainer().decode(String.self)
+    self = CaptureKind(rawValue: raw) ?? .region
+  }
   var symbol: String {
     switch self {
     case .smart: "sparkles.rectangle.stack"
@@ -22,7 +26,6 @@ enum CaptureKind: String, CaseIterable, Codable, Identifiable {
     case .window: "macwindow"
     case .fullscreen: "display"
     case .scrolling: "arrow.up.and.down.square"
-    case .repeatArea: "arrow.clockwise.square"
     case .text: "text.viewfinder"
     case .record: "record.circle"
     }
@@ -34,7 +37,6 @@ enum CaptureKind: String, CaseIterable, Codable, Identifiable {
     case .window: "Window"
     case .fullscreen: "Screen"
     case .scrolling: "Scroll"
-    case .repeatArea: "Repeat"
     case .text: "Text"
     case .record: "Record"
     }
@@ -74,21 +76,16 @@ struct Preferences: Codable {
   var preview = true
   var previewSeconds = 5.0
   var format = "png"
-  var scrollFrames = 60
   var captureOnRelease = false
-  var autoScroll = false
   var freezeScreen = true
   var magnifier = true
-  /// Self-timer in seconds. Zero captures immediately.
-  var captureDelay = 0
   var searchableHistory = true
   var fullscreenAllDisplays = true
   var version = Preferences.currentVersion
   static let currentVersion = 2
-  static let delays = [0, 3, 5, 10]
   var shortcuts: [String: UInt32] = [
     "Smart Capture": 18, "Region Capture": 19, "Window Capture": 20, "Fullscreen Capture": 21,
-    "Repeat Last Area": 23, "Extract Text": 22, "History": 26, "Editor": 28,
+    "Extract Text": 22, "History": 26, "Editor": 28,
     "Toggle Destination": 25, "Scrolling Capture": 29, "Screen Recording": 15,
   ]
   var shortcutModifiers: [String: UInt32] = [:]
@@ -119,15 +116,12 @@ extension Preferences {
     read(.preview, &preview)
     read(.previewSeconds, &previewSeconds)
     read(.format, &format)
-    read(.scrollFrames, &scrollFrames)
     read(.captureOnRelease, &captureOnRelease)
-    read(.autoScroll, &autoScroll)
     read(.shortcuts, &shortcuts)
     read(.shortcutModifiers, &shortcutModifiers)
     read(.workflows, &workflows)
     read(.freezeScreen, &freezeScreen)
     read(.magnifier, &magnifier)
-    read(.captureDelay, &captureDelay)
     read(.searchableHistory, &searchableHistory)
     read(.fullscreenAllDisplays, &fullscreenAllDisplays)
     // Recording arrived in version 2. Give it its shortcut unless that key is already taken.
@@ -191,17 +185,5 @@ enum Naming {
       if !FileManager.default.fileExists(atPath: url.path) { return url }
       index += 1
     }
-  }
-}
-struct LastArea: Codable {
-  var rect: CGRect
-  var display: UInt32
-  /// Display frames at the time of capture, for areas that lie across several of them.
-  var layout: [CGRect]?
-  /// An area within one display needs that display; a wider one needs the same arrangement.
-  func fits(_ screens: [(id: UInt32, frame: CGRect)]) -> Bool {
-    if screens.contains(where: { $0.id == display && $0.frame.contains(rect) }) { return true }
-    guard let layout else { return false }
-    return Set(layout.map(\.debugDescription)) == Set(screens.map(\.frame.debugDescription))
   }
 }
